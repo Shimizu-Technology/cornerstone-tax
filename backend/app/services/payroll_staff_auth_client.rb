@@ -12,7 +12,43 @@ class PayrollStaffAuthClient
   MIN_SHARED_SECRET_BYTES = 32
   OPEN_TIMEOUT_SECONDS = 2
   READ_TIMEOUT_SECONDS = 5
+  WRITE_TIMEOUT_SECONDS = 5
   ALLOWED_TAX_ROLES = %w[admin employee].freeze
+
+  CONFIG_ERROR_CODES = %w[
+    invalid_shared_secret
+    allowed_origins_not_configured
+    verification_not_configured
+  ].freeze
+
+  KNOWN_UNAUTHORIZED_CODES = %w[
+    invalid_token
+    invalid_issuer
+    session_revoked
+    session_predates_reactivation
+    mfa_required
+  ].freeze
+
+  DENIAL_MESSAGES = {
+    "invalid_token" => "Your Payroll session could not be verified. Please sign in again.",
+    "invalid_issuer" => "Payroll token issuer does not match configuration.",
+    "shared_staff_login_disabled" => "Shared staff sign-in is currently disabled.",
+    "mfa_enrollment_required" => "Multi-factor authentication enrollment is required for Cornerstone Tax staff access.",
+    "mfa_required" => "Multi-factor authentication is required for Cornerstone Tax staff access.",
+    "tax_grant_missing" => "Your Payroll account does not have an active Cornerstone Tax staff grant.",
+    "tax_grant_revoked" => "Your Cornerstone Tax staff access grant has been revoked.",
+    "account_inactive" => "Your Payroll account is inactive. Contact an administrator for help.",
+    "session_revoked" => "Your Payroll session is no longer active. Please sign in again.",
+    "session_predates_reactivation" => "Your session predates account reactivation. Please sign in again.",
+    "origin_not_allowed" => "Request origin is not allowed for shared staff access.",
+    "origin_required" => "Request origin is required for shared staff access.",
+    "staging_tester_required" => "Staging staff access is restricted to approved testers.",
+    "payroll_account_unbound" => "Your Payroll account is not linked to an active login."
+  }.freeze
+
+  GENERIC_CONFIG_ERROR_MESSAGE = "Payroll staff verification is not configured."
+  GENERIC_DENIAL_MESSAGE = "Payroll staff authorization denied."
+  GENERIC_UNAVAILABLE_MESSAGE = "Unable to verify Payroll staff authorization."
 
   Result = Struct.new(
     :authorized,
@@ -22,12 +58,8 @@ class PayrollStaffAuthClient
     :issuer,
     :clerk_id,
     :payroll_user_id,
-    :organization_id,
-    :grant_id,
     :tax_role,
     :tax_user_id,
-    :email,
-    :name,
     :mfa_verified,
     keyword_init: true
   ) do
@@ -37,75 +69,32 @@ class PayrollStaffAuthClient
   end
 
   class << self
-    def normalize_issuer(raw)
-      value = raw.to_s.strip
-      return nil if value.blank?
-
-      uri = URI.parse(value)
-      return nil unless %w[http https].include?(uri.scheme&.downcase) && uri.host.present?
-
-      scheme = uri.scheme.downcase
-      host = uri.host.downcase
-      port = default_port?(scheme, uri.port) ? nil : uri.port
-      path = uri.path.to_s.sub(%r{/+\z}, "")
-
-      origin = +"#{scheme}://#{host}"
-      origin << ":#{port}" if port
-      origin << path unless path.empty?
-      origin
-    rescue URI::InvalidURIError
-      nil
-    end
-
-    def normalize_origin(raw)
-      value = raw.to_s.strip
-      return nil if value.blank?
-
-      uri = URI.parse(value)
-      return nil unless %w[http https].include?(uri.scheme&.downcase) && uri.host.present?
-      return nil if uri.path.present? && uri.path != "/"
-      return nil if uri.query.present? || uri.fragment.present?
-
-      scheme = uri.scheme.downcase
-      host = uri.host.downcase
-      port = default_port?(scheme, uri.port) ? nil : uri.port
-
-      origin = +"#{scheme}://#{host}"
-      origin << ":#{port}" if port
-      origin
-    rescue URI::InvalidURIError
-      nil
-    end
-
     def verify(token:, origin: nil)
-      return deny(:unauthorized, "invalid_token", "Invalid or missing Payroll token") if token.blank?
+      return deny(:unauthorized, "invalid_token", DENIAL_MESSAGES.fetch("invalid_token")) if token.blank?
 
       base_url = ENV["PAYROLL_API_BASE_URL"].to_s.strip.sub(%r{/+\z}, "")
       shared_secret = ENV["TAX_STAFF_AUTH_SHARED_SECRET"].to_s
-      expected_issuer = normalize_issuer(ENV["PAYROLL_CLERK_ISSUER"])
+      expected_issuer = IssuerUrl.normalize_issuer(ENV["PAYROLL_CLERK_ISSUER"])
 
       if base_url.blank? || shared_secret.bytesize < MIN_SHARED_SECRET_BYTES || expected_issuer.blank?
-        return deny(:service_unavailable, "verification_not_configured", "Payroll staff verification is not configured")
+        return deny(:service_unavailable, "verification_not_configured", GENERIC_CONFIG_ERROR_MESSAGE)
       end
 
       verify_uri = build_verify_uri(base_url)
       unless verify_uri
-        return deny(:service_unavailable, "verification_not_configured", "Payroll API base URL is invalid")
+        return deny(:service_unavailable, "verification_not_configured", GENERIC_CONFIG_ERROR_MESSAGE)
       end
 
       response = post_verify(verify_uri, shared_secret: shared_secret, token: token, origin: origin)
       parse_and_validate_response(response, expected_issuer: expected_issuer)
-    rescue Net::OpenTimeout, Net::ReadTimeout, Timeout::Error, SocketError, Errno::ECONNREFUSED,
-           Errno::ECONNRESET, Errno::EHOSTUNREACH, OpenSSL::SSL::SSLError, EOFError, IOError => e
+    rescue Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout, Timeout::Error, SocketError,
+           Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::EHOSTUNREACH, Errno::ETIMEDOUT,
+           Errno::ENETUNREACH, Net::HTTPBadResponse, OpenSSL::SSL::SSLError, EOFError, IOError => e
       Rails.logger.warn("PayrollStaffAuthClient network error: #{e.class}")
-      deny(:service_unavailable, "payroll_verification_unavailable", "Unable to verify Payroll staff authorization")
+      deny(:service_unavailable, "payroll_verification_unavailable", GENERIC_UNAVAILABLE_MESSAGE)
     end
 
     private
-
-    def default_port?(scheme, port)
-      port.nil? || (scheme == "http" && port == 80) || (scheme == "https" && port == 443)
-    end
 
     def build_verify_uri(base_url)
       uri = URI.parse("#{base_url}#{VERIFY_PATH}")
@@ -125,6 +114,7 @@ class PayrollStaffAuthClient
       http.use_ssl = uri.scheme.downcase == "https"
       http.open_timeout = OPEN_TIMEOUT_SECONDS
       http.read_timeout = READ_TIMEOUT_SECONDS
+      http.write_timeout = WRITE_TIMEOUT_SECONDS
 
       request = Net::HTTP::Post.new(uri.request_uri)
       request["Content-Type"] = "application/json"
@@ -147,47 +137,73 @@ class PayrollStaffAuthClient
       end
 
       unless http_code == 200
-        status = map_denial_status(http_code)
-        code = body["code"].to_s.strip.presence || default_denial_code(status)
-        error = body["error"].to_s.strip.presence || "Payroll staff authorization denied"
-        return deny(status, code, error)
+        return map_denial_response(http_code: http_code, body: body)
       end
 
       validate_authorized_payload(body, expected_issuer: expected_issuer)
     end
 
+    def map_denial_response(http_code:, body:)
+      raw_code = body["code"].to_s.strip.presence
+
+      if CONFIG_ERROR_CODES.include?(raw_code)
+        return deny(:service_unavailable, "verification_not_configured", GENERIC_CONFIG_ERROR_MESSAGE)
+      end
+
+      case http_code
+      when 401
+        if KNOWN_UNAUTHORIZED_CODES.include?(raw_code)
+          deny(:unauthorized, raw_code, DENIAL_MESSAGES.fetch(raw_code))
+        else
+          deny(:service_unavailable, "verification_not_configured", GENERIC_CONFIG_ERROR_MESSAGE)
+        end
+      when 403
+        if DENIAL_MESSAGES.key?(raw_code)
+          deny(:forbidden, raw_code, DENIAL_MESSAGES.fetch(raw_code))
+        else
+          deny(:forbidden, "access_denied", GENERIC_DENIAL_MESSAGE)
+        end
+      else
+        if raw_code == "payroll_verification_unavailable"
+          deny(:service_unavailable, "payroll_verification_unavailable", GENERIC_UNAVAILABLE_MESSAGE)
+        else
+          deny(:service_unavailable, "verification_not_configured", GENERIC_CONFIG_ERROR_MESSAGE)
+        end
+      end
+    end
+
     def validate_authorized_payload(body, expected_issuer:)
       unless body["authorized"] == true
-        return deny(:forbidden, body["code"].presence || "unauthorized", body["error"].presence || "Payroll staff authorization denied")
+        return map_denial_response(http_code: 403, body: body)
       end
 
       unless body["mfa_verified"] == true
-        return deny(:forbidden, "mfa_required", "Multi-factor authentication is required for Tax staff access")
+        return deny(:forbidden, "mfa_required", DENIAL_MESSAGES.fetch("mfa_required"))
       end
 
-      normalized_issuer = normalize_issuer(body["issuer"])
+      normalized_issuer = IssuerUrl.normalize_issuer(body["issuer"])
       unless normalized_issuer.present? && normalized_issuer == expected_issuer
-        return deny(:unauthorized, "invalid_issuer", "Payroll token issuer does not match configuration")
+        return deny(:unauthorized, "invalid_issuer", DENIAL_MESSAGES.fetch("invalid_issuer"))
       end
 
       clerk_id = body["clerk_id"].to_s.strip
       if clerk_id.blank? || clerk_id.start_with?("pending_")
-        return deny(:forbidden, "payroll_account_unbound", "Invalid Payroll subject identifier")
+        return deny(:forbidden, "payroll_account_unbound", DENIAL_MESSAGES.fetch("payroll_account_unbound"))
       end
 
       tax_role = body["tax_role"].to_s
       unless ALLOWED_TAX_ROLES.include?(tax_role)
-        return deny(:forbidden, "tax_grant_missing", "Payroll grant does not specify an approved Tax staff role")
+        return deny(:forbidden, "tax_grant_missing", DENIAL_MESSAGES.fetch("tax_grant_missing"))
       end
 
-      raw_tax_user_id = body["tax_user_id"]
-      tax_user_id = nil
-      unless raw_tax_user_id.nil?
-        unless raw_tax_user_id.is_a?(Integer) && raw_tax_user_id.positive?
-          return deny(:service_unavailable, "invalid_verification_response", "Invalid tax_user_id in Payroll verification response")
-        end
+      tax_user_id = parse_optional_positive_integer(body["tax_user_id"])
+      if tax_user_id == :invalid
+        return deny(:service_unavailable, "invalid_verification_response", "Invalid tax_user_id in Payroll verification response")
+      end
 
-        tax_user_id = raw_tax_user_id
+      payroll_user_id = parse_optional_positive_integer(body["payroll_user_id"])
+      if payroll_user_id == :invalid
+        return deny(:service_unavailable, "invalid_verification_response", "Invalid payroll_user_id in Payroll verification response")
       end
 
       Result.new(
@@ -195,15 +211,18 @@ class PayrollStaffAuthClient
         status: :ok,
         issuer: normalized_issuer,
         clerk_id: clerk_id,
-        payroll_user_id: body["payroll_user_id"],
-        organization_id: body["organization_id"],
-        grant_id: body["grant_id"],
+        payroll_user_id: payroll_user_id,
         tax_role: tax_role,
         tax_user_id: tax_user_id,
-        email: body["email"],
-        name: body["name"],
         mfa_verified: true
       )
+    end
+
+    def parse_optional_positive_integer(raw_value)
+      return nil if raw_value.nil?
+      return raw_value if raw_value.is_a?(Integer) && raw_value.positive?
+
+      :invalid
     end
 
     def parse_json_object(raw_body)
@@ -213,22 +232,6 @@ class PayrollStaffAuthClient
       parsed.is_a?(Hash) ? parsed : nil
     rescue JSON::ParserError
       nil
-    end
-
-    def map_denial_status(http_code)
-      case http_code
-      when 401 then :unauthorized
-      when 403 then :forbidden
-      else :service_unavailable
-      end
-    end
-
-    def default_denial_code(status)
-      case status
-      when :unauthorized then "invalid_token"
-      when :forbidden then "access_denied"
-      else "payroll_verification_unavailable"
-      end
     end
 
     def deny(status, code, error)

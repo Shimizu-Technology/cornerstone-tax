@@ -9,6 +9,7 @@ import {
   UserButton,
 } from '@clerk/clerk-react'
 import { api } from '../../lib/api'
+import EntranceAwareLink from '../auth/EntranceAwareLink'
 
 interface NavItem {
   name: string
@@ -245,45 +246,34 @@ function DesktopBackLink({
 }) {
   const anchorRef = useRef<HTMLAnchorElement | null>(null)
   const [tooltipVisible, setTooltipVisible] = useState(false)
-  const sharedProps = {
-    ref: anchorRef,
-    'aria-label': collapsed ? 'Back to Website' : undefined,
-    onMouseEnter: () => setTooltipVisible(true),
-    onMouseLeave: () => setTooltipVisible(false),
-    onFocus: () => setTooltipVisible(true),
-    onBlur: () => setTooltipVisible(false),
-    className:
-      'grid min-h-11 grid-cols-[4.5rem_minmax(0,1fr)] items-center overflow-hidden rounded-xl text-sm font-medium text-gray-500 transition-colors hover:bg-secondary-dark hover:text-primary',
-  }
-  const content = (
-    <>
-      <span className="flex items-center justify-center">
-        <svg className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" aria-hidden="true" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
-        </svg>
-      </span>
-      <span
-        aria-hidden={collapsed}
-        className={`min-w-0 whitespace-nowrap transition-[opacity,transform] duration-200 ${
-          collapsed ? '-translate-x-2 opacity-0' : 'translate-x-0 opacity-100'
-        }`}
-      >
-        Back to Website
-      </span>
-    </>
-  )
 
   return (
     <>
-      {reloadOnExit ? (
-        <a href="/" {...sharedProps}>
-          {content}
-        </a>
-      ) : (
-        <Link to="/" {...sharedProps}>
-          {content}
-        </Link>
-      )}
+      <EntranceAwareLink
+        ref={anchorRef}
+        to="/"
+        fullReload={reloadOnExit}
+        aria-label={collapsed ? 'Back to Website' : undefined}
+        onMouseEnter={() => setTooltipVisible(true)}
+        onMouseLeave={() => setTooltipVisible(false)}
+        onFocus={() => setTooltipVisible(true)}
+        onBlur={() => setTooltipVisible(false)}
+        className="grid min-h-11 grid-cols-[4.5rem_minmax(0,1fr)] items-center overflow-hidden rounded-xl text-sm font-medium text-gray-500 transition-colors hover:bg-secondary-dark hover:text-primary"
+      >
+        <span className="flex items-center justify-center">
+          <svg className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" aria-hidden="true" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+          </svg>
+        </span>
+        <span
+          aria-hidden={collapsed}
+          className={`min-w-0 whitespace-nowrap transition-[opacity,transform] duration-200 ${
+            collapsed ? '-translate-x-2 opacity-0' : 'translate-x-0 opacity-100'
+          }`}
+        >
+          Back to Website
+        </span>
+      </EntranceAwareLink>
       {collapsed && <FloatingTooltip anchorRef={anchorRef} label="Back to Website" visible={tooltipVisible} />}
     </>
   )
@@ -401,23 +391,13 @@ export default function AdminLayout() {
         }`}
       >
         <div className="flex items-center justify-between h-16 px-4 border-b border-secondary-dark">
-          {reloadOnExitToPublic ? (
-            <a href="/" className="flex items-center">
-              <img 
-                src="/logo.jpeg" 
-                alt="Cornerstone" 
-                className="h-16 w-auto object-contain"
-              />
-            </a>
-          ) : (
-            <Link to="/" className="flex items-center">
-              <img 
-                src="/logo.jpeg" 
-                alt="Cornerstone" 
-                className="h-16 w-auto object-contain"
-              />
-            </Link>
-          )}
+          <EntranceAwareLink to="/" fullReload={reloadOnExitToPublic} className="flex items-center">
+            <img
+              src="/logo.jpeg"
+              alt="Cornerstone"
+              className="h-16 w-auto object-contain"
+            />
+          </EntranceAwareLink>
           <button
             onClick={() => setSidebarOpen(false)}
             className="text-gray-500 hover:text-primary p-2 rounded-lg hover:bg-secondary transition-colors"
@@ -448,27 +428,16 @@ export default function AdminLayout() {
           )}
         </nav>
         <div className="absolute bottom-0 left-0 right-0 p-4 border-t border-secondary-dark">
-          {reloadOnExitToPublic ? (
-            <a
-              href="/"
-              className="flex items-center gap-2 text-gray-500 hover:text-primary text-sm font-medium transition-colors"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
-              </svg>
-              Back to Website
-            </a>
-          ) : (
-            <Link
-              to="/"
-              className="flex items-center gap-2 text-gray-500 hover:text-primary text-sm font-medium transition-colors"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
-              </svg>
-              Back to Website
-            </Link>
-          )}
+          <EntranceAwareLink
+            to="/"
+            fullReload={reloadOnExitToPublic}
+            className="flex items-center gap-2 text-gray-500 hover:text-primary text-sm font-medium transition-colors"
+          >
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+            </svg>
+            Back to Website
+          </EntranceAwareLink>
         </div>
       </div>
 
@@ -476,23 +445,17 @@ export default function AdminLayout() {
       <div className={`hidden transition-[width] duration-300 lg:fixed lg:inset-y-0 lg:flex lg:flex-col ${desktopCollapsed ? 'lg:w-24' : 'lg:w-72'}`}>
         <div className="flex grow flex-col overflow-y-auto overflow-x-hidden border-r border-secondary-dark bg-white pt-4 pb-4">
           <div className="flex h-20 shrink-0 items-center border-b border-secondary-dark px-3">
-            {reloadOnExitToPublic ? (
-              <a href="/" className="flex min-w-0 items-center justify-center">
-                <img 
-                  src="/logo.jpeg" 
-                  alt="Cornerstone" 
-                  className={`w-auto object-contain transition-[height,max-width] duration-300 ${desktopCollapsed ? 'h-10 max-w-18' : 'h-16 max-w-48'}`}
-                />
-              </a>
-            ) : (
-              <Link to="/" className="flex min-w-0 items-center justify-center">
-                <img 
-                  src="/logo.jpeg" 
-                  alt="Cornerstone" 
-                  className={`w-auto object-contain transition-[height,max-width] duration-300 ${desktopCollapsed ? 'h-10 max-w-18' : 'h-16 max-w-48'}`}
-                />
-              </Link>
-            )}
+            <EntranceAwareLink
+              to="/"
+              fullReload={reloadOnExitToPublic}
+              className="flex min-w-0 items-center justify-center"
+            >
+              <img
+                src="/logo.jpeg"
+                alt="Cornerstone"
+                className={`w-auto object-contain transition-[height,max-width] duration-300 ${desktopCollapsed ? 'h-10 max-w-18' : 'h-16 max-w-48'}`}
+              />
+            </EntranceAwareLink>
           </div>
           <div className="flex h-16 shrink-0 items-center px-6">
             <DesktopCollapseButton collapsed={desktopCollapsed} onToggle={() => setDesktopCollapsed((value) => !value)} />
@@ -552,7 +515,7 @@ export default function AdminLayout() {
               {isClerkEnabled ? (
                 <SignedIn>
                   <UserButton
-                    afterSignOutUrl="/"
+                    afterSignOutUrl={authEntrance === 'payroll_staff' ? '/staff/sign-in' : '/'}
                     appearance={{
                       elements: {
                         avatarBox: "w-10 h-10 ring-2 ring-secondary-dark"

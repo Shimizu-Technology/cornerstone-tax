@@ -27,13 +27,6 @@ export function isSharedStaffLoginFlagEnabled(flag: string | undefined): boolean
   return flag === 'true'
 }
 
-export function isSharedStaffLoginEnabled(
-  flag: string | undefined,
-  payrollPublishableKey: string | undefined,
-): boolean {
-  return isSharedStaffLoginFlagEnabled(flag) && isClerkConfigured(payrollPublishableKey)
-}
-
 export function isSharedStaffPath(pathname: string): boolean {
   const normalized = pathname.trim().toLowerCase()
   return (

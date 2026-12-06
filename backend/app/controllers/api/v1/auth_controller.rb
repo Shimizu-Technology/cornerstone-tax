@@ -5,7 +5,7 @@ module Api
     class AuthController < BaseController
       # GET/POST /api/v1/auth/me
       # Returns the current authenticated user using the shared TaxRequestAuthenticator.
-      skip_before_action :authenticate_user!, only: [:me], raise: false
+      skip_before_action :authenticate_user!, only: [ :me ], raise: false
 
       def me
         response.headers["Cache-Control"] = "no-store"

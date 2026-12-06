@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -46,6 +46,8 @@ describe('ClerkProtectedContent', () => {
     authMocks.authErrorCode = null
     authMocks.authErrorMessage = null
     authMocks.authEntrance = 'payroll_staff'
+    authMocks.signOut.mockReset()
+    authMocks.refreshAuth.mockReset()
   })
 
   it.each([
@@ -66,6 +68,45 @@ describe('ClerkProtectedContent', () => {
 
     expect(screen.getByText(expectedHeading)).toBeInTheDocument()
     expect(screen.queryByText('Protected Admin')).not.toBeInTheDocument()
+  })
+
+  it('signs out legacy/client denials to / and payroll_staff denials to /staff/sign-in with 44px touch targets', () => {
+    authMocks.authEntrance = 'legacy'
+    authMocks.authErrorCode = 'account_terminated'
+
+    const { unmount } = render(
+      <MemoryRouter>
+        <ClerkProtectedContent requiredRole="client">
+          <div>Protected Portal</div>
+        </ClerkProtectedContent>
+      </MemoryRouter>,
+    )
+
+    const legacySignOutBtn = screen.getByRole('button', { name: 'Sign Out' })
+    const returnHomeLink = screen.getByRole('link', { name: 'Return to Home' })
+    expect(legacySignOutBtn.className).toContain('min-h-11')
+    expect(legacySignOutBtn.className).toContain('inline-flex')
+    expect(returnHomeLink.className).toContain('min-h-11')
+    expect(returnHomeLink.className).toContain('inline-flex')
+
+    fireEvent.click(legacySignOutBtn)
+    expect(authMocks.signOut).toHaveBeenCalledWith({ redirectUrl: '/' })
+
+    unmount()
+    authMocks.signOut.mockReset()
+    authMocks.authEntrance = 'payroll_staff'
+    authMocks.authErrorCode = 'account_terminated'
+
+    render(
+      <MemoryRouter>
+        <ClerkProtectedContent requiredRole="staff">
+          <div>Protected Admin</div>
+        </ClerkProtectedContent>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign Out' }))
+    expect(authMocks.signOut).toHaveBeenCalledWith({ redirectUrl: '/staff/sign-in' })
   })
 
   it('redirects unauthenticated payroll_staff sessions to /staff/sign-in', () => {

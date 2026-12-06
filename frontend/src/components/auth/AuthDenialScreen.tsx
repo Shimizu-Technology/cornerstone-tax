@@ -1,4 +1,5 @@
 import { useClerk, useUser } from '@clerk/clerk-react'
+import { useAuthContext } from '../../contexts/AuthContext'
 
 interface AuthDenialScreenProps {
   code: string | null
@@ -11,7 +12,6 @@ interface DenialGuidance {
   description: string
   showStaffSignInLink?: boolean
   showRetry?: boolean
-  signOutRedirectUrl?: string
 }
 
 function getDenialGuidance(code: string | null, message: string | null): DenialGuidance {
@@ -22,7 +22,6 @@ function getDenialGuidance(code: string | null, message: string | null): DenialG
         description:
           'Cornerstone Tax staff access requires multi-factor authentication on your Cornerstone Payroll account. Enroll in two-factor authentication in Cornerstone Payroll, then sign in again.',
         showRetry: true,
-        signOutRedirectUrl: '/staff/sign-in',
       }
     case 'mfa_required':
       return {
@@ -30,7 +29,6 @@ function getDenialGuidance(code: string | null, message: string | null): DenialG
         description:
           'Your current session has not been verified with multi-factor authentication. Sign out and sign back in with your second factor to access Cornerstone Tax.',
         showRetry: true,
-        signOutRedirectUrl: '/staff/sign-in',
       }
     case 'legacy_staff_auth_fenced':
       return {
@@ -38,7 +36,6 @@ function getDenialGuidance(code: string | null, message: string | null): DenialG
         description:
           'Your staff account now uses the shared Cornerstone Payroll staff entrance. Sign out of the legacy Tax session and sign in through the dedicated staff entrance.',
         showStaffSignInLink: true,
-        signOutRedirectUrl: '/staff/sign-in',
       }
     case 'tax_grant_revoked':
     case 'tax_grant_missing':
@@ -49,7 +46,6 @@ function getDenialGuidance(code: string | null, message: string | null): DenialG
         description:
           message ||
           'Your Cornerstone Tax staff access has been revoked or is not linked to an active Tax staff account. Contact an administrator if you believe this is a mistake.',
-        signOutRedirectUrl: '/staff/sign-in',
       }
     case 'account_inactive':
     case 'account_terminated':
@@ -60,7 +56,6 @@ function getDenialGuidance(code: string | null, message: string | null): DenialG
         description:
           message ||
           'Your account or session is no longer active. Sign out and contact an administrator if you need access restored.',
-        signOutRedirectUrl: '/staff/sign-in',
       }
     case 'payroll_verification_unavailable':
     case 'verification_not_configured':
@@ -85,11 +80,13 @@ function getDenialGuidance(code: string | null, message: string | null): DenialG
 export default function AuthDenialScreen({ code, message, onRetry }: AuthDenialScreenProps) {
   const { signOut } = useClerk()
   const { user: clerkUser } = useUser()
+  const { authEntrance } = useAuthContext()
   const guidance = getDenialGuidance(code, message)
   const email = clerkUser?.primaryEmailAddress?.emailAddress
+  const signOutRedirectUrl = authEntrance === 'payroll_staff' ? '/staff/sign-in' : '/'
 
   const handleSignOut = () => {
-    void signOut({ redirectUrl: guidance.signOutRedirectUrl ?? '/' })
+    void signOut({ redirectUrl: signOutRedirectUrl })
   }
 
   return (
@@ -130,13 +127,16 @@ export default function AuthDenialScreen({ code, message, onRetry }: AuthDenialS
           <button
             type="button"
             onClick={handleSignOut}
-            className="w-full sm:w-auto px-5 py-2.5 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors text-sm font-medium"
+            className="w-full sm:w-auto min-h-11 inline-flex items-center justify-center px-5 py-2.5 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors text-sm font-medium"
           >
             Sign Out
           </button>
         </div>
 
-        <a href="/" className="mt-6 inline-block text-xs text-gray-500 hover:text-gray-700 underline">
+        <a
+          href="/"
+          className="mt-6 min-h-11 inline-flex items-center justify-center px-3 text-xs text-gray-500 hover:text-gray-700 underline"
+        >
           Return to Home
         </a>
       </div>

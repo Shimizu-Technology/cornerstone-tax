@@ -18,7 +18,9 @@ vi.mock('@clerk/clerk-react', () => ({
   SignedIn: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   SignedOut: () => null,
   SignInButton: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  UserButton: () => <div data-testid="user-button" />,
+  UserButton: ({ afterSignOutUrl }: { afterSignOutUrl?: string }) => (
+    <div data-testid="user-button" data-after-sign-out={afterSignOutUrl} />
+  ),
   SignIn: ({ fallbackRedirectUrl, forceRedirectUrl }: { fallbackRedirectUrl?: string; forceRedirectUrl?: string }) => (
     <div data-testid="clerk-signin" data-fallback={fallbackRedirectUrl} data-force={forceRedirectUrl} />
   ),
@@ -124,10 +126,29 @@ describe('Cross-entrance navigation boundaries and StaffSignIn return flow', () 
       expect(screen.queryByText('SPA Public Home')).not.toBeInTheDocument()
     }
 
+    // UserButton redirects to /staff/sign-in on payroll_staff entrance
+    expect(screen.getByTestId('user-button')).toHaveAttribute('data-after-sign-out', '/staff/sign-in')
+
     // In-entrance navigation within /admin stays smooth SPA
     const clientsLinks = await screen.findAllByRole('link', { name: 'Clients' })
     fireEvent.click(clientsLinks[0])
     expect(screen.getByText('SPA Admin Clients')).toBeInTheDocument()
+  })
+
+  it('sets AdminLayout UserButton afterSignOutUrl to / on legacy entrance', () => {
+    authMocks.authEntrance = 'legacy'
+
+    render(
+      <MemoryRouter initialEntries={['/admin']}>
+        <Routes>
+          <Route path="/admin" element={<AdminLayout />}>
+            <Route index element={<div>Admin Index</div>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByTestId('user-button')).toHaveAttribute('data-after-sign-out', '/')
   })
 
   it('redirects signed-in staff from /staff/sign-in back to validated deep-link destination', () => {

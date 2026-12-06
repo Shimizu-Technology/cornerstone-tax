@@ -9,6 +9,7 @@ import {
 } from '@clerk/clerk-react'
 import { useAuthContext } from '../../contexts/AuthContext'
 import { crossesAuthEntrance } from '../../lib/authConfiguration'
+import EntranceAwareLink from '../auth/EntranceAwareLink'
 
 const navigation = [
   { name: 'Home', href: '/' },
@@ -45,20 +46,14 @@ function AuthSection({ mobile = false }: { mobile?: boolean }) {
             <span className="mt-2 px-4 py-3 rounded-lg text-base font-medium text-gray-300 bg-gray-50 min-h-[44px] flex items-center animate-pulse">
               Loading…
             </span>
-          ) : requiresFullReload ? (
-            <a
-              href={dashboardHref}
-              className="mt-2 px-4 py-3 rounded-lg text-base font-medium text-primary bg-secondary min-h-[44px] flex items-center"
-            >
-              {dashboardLabel}
-            </a>
           ) : (
-            <Link
+            <EntranceAwareLink
               to={dashboardHref}
+              fullReload={requiresFullReload}
               className="mt-2 px-4 py-3 rounded-lg text-base font-medium text-primary bg-secondary min-h-[44px] flex items-center"
             >
               {dashboardLabel}
-            </Link>
+            </EntranceAwareLink>
           )}
         </SignedIn>
       </>
@@ -79,20 +74,14 @@ function AuthSection({ mobile = false }: { mobile?: boolean }) {
           <span className="h-full inline-flex items-center text-sm font-medium text-gray-300 animate-pulse">
             Loading…
           </span>
-        ) : requiresFullReload ? (
-          <a
-            href={dashboardHref}
-            className="h-full inline-flex items-center text-sm font-medium text-gray-600 hover:text-primary transition-colors"
-          >
-            {dashboardLabel}
-          </a>
         ) : (
-          <Link
+          <EntranceAwareLink
             to={dashboardHref}
+            fullReload={requiresFullReload}
             className="h-full inline-flex items-center text-sm font-medium text-gray-600 hover:text-primary transition-colors"
           >
             {dashboardLabel}
-          </Link>
+          </EntranceAwareLink>
         )}
         <UserButton
           afterSignOutUrl="/"

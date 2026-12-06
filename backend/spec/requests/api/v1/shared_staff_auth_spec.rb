@@ -10,6 +10,7 @@ RSpec.describe "Shared Payroll staff entrance & issuer dispatch", type: :request
   around do |example|
     env_keys = %w[
       CLERK_ISSUER
+      CLERK_JWKS_URL
       PAYROLL_CLERK_ISSUER
       PAYROLL_SHARED_STAFF_LOGIN_ENABLED
       PAYROLL_STAFF_ALLOWED_ORIGINS
@@ -34,19 +35,15 @@ RSpec.describe "Shared Payroll staff entrance & issuer dispatch", type: :request
     JWT.encode({ iss: issuer, sub: sub, exp: 10.minutes.from_now.to_i }, nil, "none")
   end
 
-  def payroll_ok_result(user:, tax_role: "employee", tax_user_id: user.id)
+  def payroll_ok_result(user:, tax_role: "employee", tax_user_id: user.id, payroll_user_id: user.payroll_user_id)
     PayrollStaffAuthClient::Result.new(
       authorized: true,
       status: :ok,
       issuer: payroll_issuer,
       clerk_id: user.payroll_clerk_id,
-      payroll_user_id: user.payroll_user_id,
-      organization_id: 1,
-      grant_id: 10,
+      payroll_user_id: payroll_user_id,
       tax_role: tax_role,
       tax_user_id: tax_user_id,
-      email: user.email,
-      name: user.full_name,
       mfa_verified: true
     )
   end
@@ -96,6 +93,35 @@ RSpec.describe "Shared Payroll staff entrance & issuer dispatch", type: :request
       post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{token}" }
       expect(response).to have_http_status(:ok)
       expect(JSON.parse(response.body).dig("user", "id")).to eq(staff.id)
+    end
+
+    it "allows valid legacy Tax tokens when CLERK_ISSUER is unset and CLERK_JWKS_URL is non-derivable while flag is OFF" do
+      ENV.delete("CLERK_ISSUER")
+      ENV["CLERK_JWKS_URL"] = "https://api.clerk.com/v1/jwks"
+
+      staff = create(:user, :employee, clerk_id: "user_tax_nonderivable_jwks")
+      tax_token = jwt_with_issuer(tax_issuer, sub: staff.clerk_id)
+      allow(ClerkAuth).to receive(:verify).with(tax_token).and_return({ "sub" => staff.clerk_id, "email" => staff.email })
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{tax_token}" }
+      expect(response).to have_http_status(:ok)
+      expect(JSON.parse(response.body).dig("user", "id")).to eq(staff.id)
+
+      # Distinct Payroll issuer tokens are still rejected with shared_staff_login_disabled
+      payroll_token = jwt_with_issuer(payroll_issuer, sub: "user_payroll_blocked")
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{payroll_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("shared_staff_login_disabled")
+    end
+
+    it "preserves pending staff email binding when flag is OFF" do
+      pending_staff = create(:user, :employee, clerk_id: "pending_staff_flag_off", email: "pending.off@example.com")
+      token = jwt_with_issuer(tax_issuer, sub: "user_tax_bound_off")
+      allow(ClerkAuth).to receive(:verify).with(token).and_return({ "sub" => "user_tax_bound_off", "email" => pending_staff.email })
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{token}" }
+      expect(response).to have_http_status(:ok)
+      expect(pending_staff.reload.clerk_id).to eq("user_tax_bound_off")
     end
   end
 
@@ -250,7 +276,6 @@ RSpec.describe "Shared Payroll staff entrance & issuer dispatch", type: :request
           payroll_user_id: 999,
           tax_role: "employee",
           tax_user_id: nil,
-          email: unlinked_staff.email,
           mfa_verified: true
         )
       )
@@ -261,10 +286,41 @@ RSpec.describe "Shared Payroll staff entrance & issuer dispatch", type: :request
       expect(unlinked_staff.reload.payroll_clerk_id).to be_nil
     end
 
+    it "passes normalized Origin to PayrollStaffAuthClient.verify" do
+      token = jwt_with_issuer(payroll_issuer, sub: staff_user.payroll_clerk_id)
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: token, origin: allowed_origin)
+        .and_return(payroll_ok_result(user: staff_user, tax_role: "admin"))
+
+      post "/api/v1/auth/me", headers: {
+        "Authorization" => "Bearer #{token}",
+        "Origin" => "HTTPS://TAX.CORNERSTONE.EXAMPLE.COM/"
+      }
+      expect(response).to have_http_status(:ok)
+      expect(PayrollStaffAuthClient).to have_received(:verify).with(token: token, origin: allowed_origin)
+    end
+
     it "refuses when Payroll tax_user_id mismatches the linked Tax user" do
       token = jwt_with_issuer(payroll_issuer, sub: staff_user.payroll_clerk_id)
       allow(PayrollStaffAuthClient).to receive(:verify)
         .and_return(payroll_ok_result(user: staff_user, tax_role: "employee", tax_user_id: staff_user.id + 999))
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("tax_staff_link_mismatch")
+    end
+
+    it "refuses when Payroll payroll_user_id mismatches or is missing for a linked Tax user" do
+      token = jwt_with_issuer(payroll_issuer, sub: staff_user.payroll_clerk_id)
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .and_return(payroll_ok_result(user: staff_user, tax_role: "employee", payroll_user_id: staff_user.payroll_user_id + 1))
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("tax_staff_link_mismatch")
+
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .and_return(payroll_ok_result(user: staff_user, tax_role: "employee", payroll_user_id: nil))
 
       post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{token}", "Origin" => allowed_origin }
       expect(response).to have_http_status(:forbidden)
@@ -357,6 +413,23 @@ RSpec.describe "Shared Payroll staff entrance & issuer dispatch", type: :request
       expect(pending_client.reload.clerk_id).to eq("user_tax_new_client")
     end
 
+    it "disallows pending staff email binding when shared staff login is enabled" do
+      pending_staff = create(
+        :user,
+        :employee,
+        clerk_id: "pending_staff_flag_on",
+        email: "pending.on@example.com"
+      )
+
+      token = jwt_with_issuer(tax_issuer, sub: "user_tax_pending_staff_attempt")
+      allow(ClerkAuth).to receive(:verify).with(token).and_return({ "sub" => "user_tax_pending_staff_attempt", "email" => pending_staff.email })
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{token}" }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("email_binding_denied")
+      expect(pending_staff.reload.clerk_id).to eq("pending_staff_flag_on")
+    end
+
     it "refuses email binding for staff who already have a payroll_clerk_id linked" do
       linked_pending_staff = create(
         :user,
@@ -380,7 +453,21 @@ RSpec.describe "Shared Payroll staff entrance & issuer dispatch", type: :request
     end
   end
 
-  describe "unknown or missing issuer" do
+  describe "authorization header parsing and unknown or missing issuer" do
+    it "rejects non-Bearer authorization schemes with 401 missing_authorization" do
+      expect(ClerkAuth).not_to receive(:verify)
+      expect(PayrollStaffAuthClient).not_to receive(:verify)
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Basic dXNlcjpwYXNz" }
+      expect(response).to have_http_status(:unauthorized)
+      expect(JSON.parse(response.body)["code"]).to eq("missing_authorization")
+
+      bare_token = jwt_with_issuer(tax_issuer, sub: "user_bare")
+      post "/api/v1/auth/me", headers: { "Authorization" => bare_token }
+      expect(response).to have_http_status(:unauthorized)
+      expect(JSON.parse(response.body)["code"]).to eq("missing_authorization")
+    end
+
     it "rejects immediately with 401 invalid_issuer and never calls ClerkAuth or PayrollStaffAuthClient" do
       expect(ClerkAuth).not_to receive(:verify)
       expect(PayrollStaffAuthClient).not_to receive(:verify)

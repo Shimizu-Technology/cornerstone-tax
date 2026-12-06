@@ -77,7 +77,6 @@ module ClerkAuthenticatable
 
     unless @current_user&.client_id.present?
       render_forbidden("No client profile linked to this account", code: "client_profile_missing")
-      return
     end
   end
 
@@ -85,12 +84,6 @@ module ClerkAuthenticatable
     payload = { error: result.error }
     payload[:code] = result.code if result.code.present?
     render json: payload, status: result.status
-  end
-
-  def render_unauthorized(message = "Unauthorized", code: nil)
-    payload = { error: message }
-    payload[:code] = code if code.present?
-    render json: payload, status: :unauthorized
   end
 
   def render_forbidden(message = "Forbidden", code: nil)

@@ -11,14 +11,14 @@ class ClerkAuth
     # Set CLERK_ISSUER explicitly whenever CLERK_JWKS_URL uses a custom path or query string
     # that cannot derive the Tax token issuer.
     def configured_issuer
-      explicit = PayrollStaffAuthClient.normalize_issuer(ENV["CLERK_ISSUER"])
+      explicit = IssuerUrl.normalize_issuer(ENV["CLERK_ISSUER"])
       return explicit if explicit.present?
 
       jwks = ENV["CLERK_JWKS_URL"].to_s.strip
       return nil if jwks.blank?
 
       if jwks.end_with?("/.well-known/jwks.json")
-        derived = PayrollStaffAuthClient.normalize_issuer(jwks.delete_suffix("/.well-known/jwks.json"))
+        derived = IssuerUrl.normalize_issuer(jwks.delete_suffix("/.well-known/jwks.json"))
         return derived if derived.present?
       end
 

@@ -2,9 +2,27 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { useAuth, useUser } from '@clerk/clerk-react'
-import { setAuthTokenGetter, api } from '../lib/api'
+import { setAuthTokenGetter, setAuthDenialHandler, api } from '../lib/api'
 import { purgeTimeDrafts } from '../components/time-tracking/logMyDayDrafts'
 import type { AuthEntrance } from '../lib/authConfiguration'
+
+function purgeObsoleteRoleCache(): void {
+  if (typeof window === 'undefined') return
+  try {
+    const keysToRemove: string[] = []
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i)
+      if (key?.startsWith('cst_role_')) {
+        keysToRemove.push(key)
+      }
+    }
+    for (const key of keysToRemove) {
+      window.localStorage.removeItem(key)
+    }
+  } catch {
+    // Storage can be unavailable in private or locked-down browser contexts.
+  }
+}
 
 type UserRole = 'admin' | 'employee' | 'client' | null
 
@@ -58,6 +76,8 @@ function ClerkAuthProvider({
   const [authErrorCode, setAuthErrorCode] = useState<string | null>(null)
   const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null)
   const fetchedRef = useRef(false)
+  const denialRefreshInFlightRef = useRef(false)
+  const authDeniedRef = useRef(false)
   const fetchRoleRef = useRef<((retryCount?: number) => Promise<void>) | undefined>(undefined)
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const lastClerkIdRef = useRef<string | null>(null)
@@ -70,6 +90,8 @@ function ClerkAuthProvider({
       if (lastClerkIdRef.current) purgeTimeDrafts()
       lastClerkIdRef.current = currentClerkId
       fetchedRef.current = false
+      denialRefreshInFlightRef.current = false
+      authDeniedRef.current = false
       clearTimeout(retryTimerRef.current)
     }
   }, [clerkUser?.id])
@@ -90,6 +112,8 @@ function ClerkAuthProvider({
 
   const fetchRole = useCallback(async (retryCount = 0) => {
     if (!isLoaded || !isSignedIn || !clerkUserId) {
+      denialRefreshInFlightRef.current = false
+      authDeniedRef.current = false
       setUserRole(null)
       setAuthErrorCode(null)
       setAuthErrorMessage(null)
@@ -103,12 +127,16 @@ function ClerkAuthProvider({
     try {
       const response = await api.getCurrentUser()
       if (response.data?.user) {
+        denialRefreshInFlightRef.current = false
+        authDeniedRef.current = false
         setUserRole(response.data.user.role)
         setAuthErrorCode(null)
         setAuthErrorMessage(null)
         setRoleFetched(true)
       } else if (response.status === 401 || response.status === 403) {
         // Explicit authorization denial: fail closed immediately without retrying or cached-role fallback.
+        denialRefreshInFlightRef.current = false
+        authDeniedRef.current = true
         setUserRole(null)
         setAuthErrorCode(response.code ?? null)
         setAuthErrorMessage(response.error ?? 'Access denied')
@@ -125,6 +153,8 @@ function ClerkAuthProvider({
         retryTimerRef.current = setTimeout(() => fetchRoleRef.current?.(retryCount + 1), delay)
       } else {
         // Never fall back to cached roles on error: fail closed to userRole = null.
+        denialRefreshInFlightRef.current = false
+        authDeniedRef.current = true
         const err = error as Error & { code?: string }
         setUserRole(null)
         setAuthErrorCode(err?.code ?? 'auth_verification_failed')
@@ -137,6 +167,8 @@ function ClerkAuthProvider({
   const refreshAuth = useCallback(() => {
     clearTimeout(retryTimerRef.current)
     fetchedRef.current = false
+    authDeniedRef.current = false
+    setUserRole(null)
     setRoleFetched(false)
     setAuthErrorCode(null)
     setAuthErrorMessage(null)
@@ -148,11 +180,22 @@ function ClerkAuthProvider({
   }, [fetchRole])
 
   useEffect(() => {
+    setAuthDenialHandler(() => {
+      if (denialRefreshInFlightRef.current || authDeniedRef.current) return
+      denialRefreshInFlightRef.current = true
+      refreshAuth()
+    })
+    return () => setAuthDenialHandler(null)
+  }, [refreshAuth])
+
+  useEffect(() => {
     if (isLoaded && isSignedIn) {
       fetchRole()
     } else if (isLoaded && !isSignedIn) {
       clearTimeout(retryTimerRef.current)
       fetchedRef.current = false
+      denialRefreshInFlightRef.current = false
+      authDeniedRef.current = false
       setUserRole(null)
       setAuthErrorCode(null)
       setAuthErrorMessage(null)
@@ -213,6 +256,10 @@ export function AuthProvider({
   isClerkEnabled,
   authEntrance = 'legacy',
 }: AuthProviderProps) {
+  useEffect(() => {
+    purgeObsoleteRoleCache()
+  }, [])
+
   if (isClerkEnabled) {
     return <ClerkAuthProvider authEntrance={authEntrance}>{children}</ClerkAuthProvider>
   }

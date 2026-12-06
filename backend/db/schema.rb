@@ -608,17 +608,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_010000) do
     t.string "first_name"
     t.boolean "flexible_hours", default: false, null: false
     t.string "last_name"
+    t.string "payroll_clerk_id"
+    t.string "payroll_issuer"
+    t.bigint "payroll_user_id"
     t.string "phone"
     t.string "role", default: "client"
+    t.datetime "shared_staff_login_migrated_at"
     t.datetime "terminated_at"
     t.bigint "terminated_by_id"
     t.date "termination_effective_on"
     t.text "termination_reason"
     t.datetime "updated_at", null: false
-    t.string "payroll_clerk_id"
-    t.string "payroll_issuer"
-    t.bigint "payroll_user_id"
-    t.datetime "shared_staff_login_migrated_at"
     t.index ["clerk_id"], name: "index_users_on_clerk_id", unique: true
     t.index ["client_id"], name: "index_users_on_client_id_unique", unique: true, where: "(client_id IS NOT NULL)"
     t.index ["email"], name: "index_users_on_email"

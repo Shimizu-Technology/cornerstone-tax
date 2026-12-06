@@ -175,7 +175,7 @@ class User < ApplicationRecord
   def normalize_payroll_identity
     self.payroll_clerk_id = payroll_clerk_id.to_s.strip.presence
     raw_issuer = payroll_issuer.to_s.strip
-    self.payroll_issuer = raw_issuer.present? ? (PayrollStaffAuthClient.normalize_issuer(raw_issuer) || raw_issuer) : nil
+    self.payroll_issuer = raw_issuer.present? ? (IssuerUrl.normalize_issuer(raw_issuer) || raw_issuer) : nil
   end
 
   def validate_payroll_shared_staff_identity
@@ -193,7 +193,7 @@ class User < ApplicationRecord
       errors.add(:base, "Payroll shared staff identity requires a bound Tax clerk_id")
     end
 
-    if payroll_issuer.present? && PayrollStaffAuthClient.normalize_issuer(payroll_issuer).nil?
+    if payroll_issuer.present? && IssuerUrl.normalize_issuer(payroll_issuer).nil?
       errors.add(:payroll_issuer, "must be a valid http(s) URL")
     end
 

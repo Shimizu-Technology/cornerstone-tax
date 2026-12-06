@@ -22,6 +22,47 @@ export function setAuthTokenGetter(getter: () => Promise<string | null>) {
   getAuthToken = getter;
 }
 
+export const SHARED_AUTH_DENIAL_CODES = new Set([
+  'tax_grant_revoked',
+  'tax_grant_missing',
+  'account_inactive',
+  'account_terminated',
+  'session_predates_reactivation',
+  'session_revoked',
+  'mfa_required',
+  'mfa_enrollment_required',
+  'legacy_staff_auth_fenced',
+  'tax_staff_link_mismatch',
+  'tax_staff_link_missing',
+  'shared_staff_login_disabled',
+]);
+
+export interface AuthDenialEvent {
+  status: number;
+  code: string;
+  error?: string;
+}
+
+type AuthDenialHandler = (event: AuthDenialEvent) => void;
+let authDenialHandler: AuthDenialHandler | null = null;
+
+// Register a handler invoked when a protected API call returns a shared-auth denial (401/403).
+export function setAuthDenialHandler(handler: AuthDenialHandler | null) {
+  authDenialHandler = handler;
+}
+
+function notifyAuthDenialIfApplicable(
+  endpoint: string,
+  status: number,
+  code: unknown,
+  error?: string,
+) {
+  if (endpoint === '/api/v1/auth/me') return;
+  if (status !== 401 && status !== 403) return;
+  if (typeof code !== 'string' || !SHARED_AUTH_DENIAL_CODES.has(code)) return;
+  authDenialHandler?.({ status, code, error });
+}
+
 async function fetchApi<T>(
   endpoint: string,
   options: RequestInit = {},
@@ -75,6 +116,9 @@ async function fetchApi<T>(
     }
 
     if (!response.ok) {
+      if (requireAuth) {
+        notifyAuthDenialIfApplicable(endpoint, response.status, data?.code, data?.error);
+      }
       // Handle 401 specifically
       if (response.status === 401) {
         return {
@@ -143,6 +187,7 @@ async function fetchDownload(endpoint: string): Promise<ReportDownloadResponse> 
     const response = await fetch(`${API_BASE_URL}${endpoint}`, { headers });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
+      notifyAuthDenialIfApplicable(endpoint, response.status, data?.code, data?.error);
       return {
         error: data.error || 'Unable to download report',
         code: data.code,
@@ -188,7 +233,15 @@ async function fetchApiMultipart<T>(
     } catch {
       return { error: `Server returned an invalid response (${response.status})`, errors: [] };
     }
-    if (!response.ok) return { error: data?.error || 'Something went wrong', errors: data?.errors || [] };
+    if (!response.ok) {
+      notifyAuthDenialIfApplicable(endpoint, response.status, data?.code, data?.error);
+      return {
+        error: data?.error || 'Something went wrong',
+        errors: data?.errors || [],
+        status: response.status,
+        code: data?.code,
+      };
+    }
     return { data };
   } catch (error) {
     return { error: error instanceof Error ? error.message : 'Network error', errors: [] };

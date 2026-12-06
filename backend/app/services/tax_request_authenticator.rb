@@ -17,7 +17,6 @@ class TaxRequestAuthenticator
     :user,
     :issuer_kind,
     :effective_role,
-    :payroll_verification,
     keyword_init: true
   ) do
     def authenticated?
@@ -95,7 +94,7 @@ class TaxRequestAuthenticator
       ENV["PAYROLL_STAFF_ALLOWED_ORIGINS"]
         .to_s
         .split(",")
-        .filter_map { |raw| PayrollStaffAuthClient.normalize_origin(raw) }
+        .filter_map { |raw| IssuerUrl.normalize_origin(raw) }
         .uniq
     end
 
@@ -104,15 +103,13 @@ class TaxRequestAuthenticator
     def extract_bearer_token(header)
       return nil if header.blank?
 
-      parts = header.to_s.strip.split(/\s+/, 2)
-      return parts.last.strip if parts.length == 2 && parts.first.casecmp?("Bearer")
-
-      parts.last&.strip.presence
+      match = header.to_s.strip.match(/\ABearer\s+(\S+)\z/i)
+      match ? match[1] : nil
     end
 
     def dispatch_branch(token)
       legacy_issuer = ClerkAuth.configured_issuer
-      payroll_issuer = PayrollStaffAuthClient.normalize_issuer(ENV["PAYROLL_CLERK_ISSUER"])
+      payroll_issuer = IssuerUrl.normalize_issuer(ENV["PAYROLL_CLERK_ISSUER"])
 
       if shared_staff_login_enabled? && payroll_issuer.present? && legacy_issuer.present? && payroll_issuer == legacy_issuer
         return failure(:service_unavailable, "invalid_issuer_configuration", "Tax and Payroll issuers must be distinct")
@@ -124,22 +121,37 @@ class TaxRequestAuthenticator
 
       unverified_payload = decode_unverified_payload(token)
       if unverified_payload.is_a?(Hash)
-        token_issuer = PayrollStaffAuthClient.normalize_issuer(unverified_payload["iss"])
-        return failure(:unauthorized, "invalid_issuer", "Missing or invalid token issuer") if token_issuer.blank?
+        token_issuer = IssuerUrl.normalize_issuer(unverified_payload["iss"])
 
         if shared_staff_login_enabled?
+          return failure(:unauthorized, "invalid_issuer", "Missing or invalid token issuer") if token_issuer.blank?
           return :payroll if payroll_issuer.present? && token_issuer == payroll_issuer
           return :legacy if legacy_issuer.present? && token_issuer == legacy_issuer
-        else
-          # When shared login is disabled, allow valid Tax tokens to reach ClerkAuth.verify
-          # even if PAYROLL_CLERK_ISSUER collides with CLERK_ISSUER during rollback, while
-          # still rejecting tokens from a distinct disabled Payroll issuer.
-          return :legacy if legacy_issuer.present? && token_issuer == legacy_issuer
-          return :payroll if payroll_issuer.present? && token_issuer == payroll_issuer
+
+          return failure(:unauthorized, "invalid_issuer", "Unrecognized token issuer")
         end
 
-        return failure(:unauthorized, "invalid_issuer", "Unrecognized token issuer")
+        # Flag OFF (rollback safety):
+        # 1. Still reject tokens from a distinct disabled Payroll issuer via :payroll.
+        if payroll_issuer.present? && token_issuer == payroll_issuer && legacy_issuer != payroll_issuer
+          return :payroll
+        end
+
+        # 2. If legacy_issuer is configured, require a matching issuer.
+        if legacy_issuer.present?
+          return :legacy if token_issuer == legacy_issuer
+
+          message = token_issuer.blank? ? "Missing or invalid token issuer" : "Unrecognized token issuer"
+          return failure(:unauthorized, "invalid_issuer", message)
+        end
+
+        # 3. If legacy_issuer is blank (e.g., CLERK_ISSUER unset and non-derivable CLERK_JWKS_URL),
+        # preserve pre-PR behavior and delegate directly to ClerkAuth.verify so rollback never locks out Tax users.
+        return :legacy
       end
+
+      # Flag OFF rollback safety when legacy_issuer is blank: delegate directly to ClerkAuth.verify.
+      return :legacy if !shared_staff_login_enabled? && legacy_issuer.blank?
 
       # Support existing test specs that stub ClerkAuth.verify with non-JWT tokens
       # when neither CLERK_ISSUER nor PAYROLL_CLERK_ISSUER is configured.
@@ -164,13 +176,13 @@ class TaxRequestAuthenticator
         return failure(:forbidden, "shared_staff_login_disabled", "Shared staff sign-in is currently disabled.")
       end
 
-      normalized_origin = PayrollStaffAuthClient.normalize_origin(origin)
+      normalized_origin = IssuerUrl.normalize_origin(origin)
       allowed = allowed_payroll_origins
       if normalized_origin.blank? || allowed.empty? || !allowed.include?(normalized_origin)
         return failure(:forbidden, "origin_not_allowed", "Request origin is not allowed for shared staff access.")
       end
 
-      verification = PayrollStaffAuthClient.verify(token: token, origin: origin)
+      verification = PayrollStaffAuthClient.verify(token: token, origin: normalized_origin)
       unless verification.authorized?
         return failure(verification.status, verification.code, verification.error)
       end
@@ -185,6 +197,11 @@ class TaxRequestAuthenticator
       end
 
       if verification.tax_user_id.present? && user.id != verification.tax_user_id
+        return failure(:forbidden, "tax_staff_link_mismatch", "Payroll staff identity does not match the linked Cornerstone Tax account.")
+      end
+
+      if user.payroll_user_id.present? &&
+         (verification.payroll_user_id.blank? || user.payroll_user_id.to_i != verification.payroll_user_id.to_i)
         return failure(:forbidden, "tax_staff_link_mismatch", "Payroll staff identity does not match the linked Cornerstone Tax account.")
       end
 
@@ -203,8 +220,7 @@ class TaxRequestAuthenticator
         status: :ok,
         user: user,
         issuer_kind: :payroll,
-        effective_role: verification.tax_role,
-        payroll_verification: verification
+        effective_role: verification.tax_role
       )
     end
 
@@ -240,21 +256,8 @@ class TaxRequestAuthenticator
       user = User.find_by(clerk_id: clerk_id)
 
       if user
-        if user.shared_staff_migrated? && shared_staff_login_enabled?
-          return failure(
-            :forbidden,
-            "legacy_staff_auth_fenced",
-            "Your staff account has migrated to shared Cornerstone Payroll sign-in. Please sign in at /staff."
-          )
-        end
-
-        if user.terminated?
-          return failure(
-            :forbidden,
-            "account_terminated",
-            "This account has been terminated. Contact an administrator if you believe this is a mistake."
-          )
-        end
+        denial = fence_or_termination_failure(user)
+        return denial if denial
 
         if allow_profile_sync
           sync_legacy_profile(user, email: email, first_name: first_name, last_name: last_name, sync_email: sync_email)
@@ -266,21 +269,8 @@ class TaxRequestAuthenticator
       if allow_email_binding && email.present?
         candidate = User.find_by("LOWER(email) = ?", email.downcase)
         if candidate
-          if candidate.shared_staff_migrated? && shared_staff_login_enabled?
-            return failure(
-              :forbidden,
-              "legacy_staff_auth_fenced",
-              "Your staff account has migrated to shared Cornerstone Payroll sign-in. Please sign in at /staff."
-            )
-          end
-
-          if candidate.terminated?
-            return failure(
-              :forbidden,
-              "account_terminated",
-              "This account has been terminated. Contact an administrator if you believe this is a mistake."
-            )
-          end
+          denial = fence_or_termination_failure(candidate)
+          return denial if denial
 
           if eligible_for_legacy_email_binding?(candidate)
             candidate.update(clerk_id: clerk_id)
@@ -314,9 +304,30 @@ class TaxRequestAuthenticator
       failure(not_found_status, "user_not_invited", not_found_message)
     end
 
+    def fence_or_termination_failure(user)
+      if user.shared_staff_migrated? && shared_staff_login_enabled?
+        return failure(
+          :forbidden,
+          "legacy_staff_auth_fenced",
+          "Your staff account has migrated to shared Cornerstone Payroll sign-in. Please sign in at /staff."
+        )
+      end
+
+      if user.terminated?
+        return failure(
+          :forbidden,
+          "account_terminated",
+          "This account has been terminated. Contact an administrator if you believe this is a mistake."
+        )
+      end
+
+      nil
+    end
+
     def eligible_for_legacy_email_binding?(candidate)
       return false unless candidate.clerk_id.to_s.start_with?("pending_")
       return true if candidate.role == "client"
+      return false if shared_staff_login_enabled?
 
       %w[admin employee].include?(candidate.role) &&
         !candidate.payroll_identity_linked? &&
