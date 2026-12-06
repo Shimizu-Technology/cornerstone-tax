@@ -5,8 +5,22 @@ import { ClerkProvider } from '@clerk/clerk-react'
 import './index.css'
 import App from './App.tsx'
 import { AuthProvider } from './contexts/AuthContext'
-import { resolveClerkRuntimeConfig } from './lib/authConfiguration'
+import {
+  readCrossOriginConfig,
+  resolveClerkRuntimeConfig,
+  resolveCrossOriginRedirect,
+} from './lib/authConfiguration'
 import { PostHogProvider } from './providers/PostHogProvider'
+
+// Staff and client routes run on separate hosts with separate Clerk instances. Move to the
+// right host BEFORE any Clerk provider mounts so a publishable key never loads on the wrong
+// domain. Null (no redirect) unless VITE_STAFF_SHARED_LOGIN_ORIGIN differs from the client origin.
+const crossOriginRedirectUrl = resolveCrossOriginRedirect({
+  ...readCrossOriginConfig(),
+  pathname: window.location.pathname,
+  search: window.location.search,
+  hash: window.location.hash,
+})
 
 const clerkRuntime = resolveClerkRuntimeConfig({
   pathname: window.location.pathname,
@@ -15,7 +29,7 @@ const clerkRuntime = resolveClerkRuntimeConfig({
   sharedStaffLoginFlag: import.meta.env.VITE_STAFF_SHARED_LOGIN_ENABLED,
 })
 
-if (!clerkRuntime.isClerkEnabled && import.meta.env.PROD) {
+if (!crossOriginRedirectUrl && !clerkRuntime.isClerkEnabled && import.meta.env.PROD) {
   console.error(
     clerkRuntime.authEntrance === 'payroll_staff'
       ? 'VITE_PAYROLL_CLERK_PUBLISHABLE_KEY is not set. Shared staff routes are unavailable until Payroll Clerk is configured.'
@@ -23,7 +37,7 @@ if (!clerkRuntime.isClerkEnabled && import.meta.env.PROD) {
   )
 }
 
-if (!clerkRuntime.isClerkEnabled && import.meta.env.DEV) {
+if (!crossOriginRedirectUrl && !clerkRuntime.isClerkEnabled && import.meta.env.DEV) {
   console.warn(
     clerkRuntime.authEntrance === 'payroll_staff'
       ? 'Payroll Clerk not configured for shared staff entrance. Add VITE_PAYROLL_CLERK_PUBLISHABLE_KEY to .env.local'
@@ -57,8 +71,22 @@ function Root() {
   )
 }
 
+function CrossOriginRedirecting({ href }: { href: string }) {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-gray-50 px-6 text-center">
+      <p className="text-sm text-gray-600">
+        Redirecting… <a href={href} className="underline">Continue</a>
+      </p>
+    </div>
+  )
+}
+
+if (crossOriginRedirectUrl) {
+  window.location.replace(crossOriginRedirectUrl)
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Root />
+    {crossOriginRedirectUrl ? <CrossOriginRedirecting href={crossOriginRedirectUrl} /> : <Root />}
   </StrictMode>,
 )

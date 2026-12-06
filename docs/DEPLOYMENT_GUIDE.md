@@ -303,6 +303,26 @@ Click **Deploy site**. Netlify will:
 
 To prevent redirect loops for fenced staff accounts, always toggle the frontend and backend shared-login flags in the following order:
 
+#### Production hosting: staff entrance on a custom domain alias
+
+Clerk Production validates a publishable key against the page's root domain. Payroll's Clerk instance (`clerk.shimizu-technology.com`, root domain `shimizu-technology.com`) cannot mount on `cornerstone-accounting.tax`, and Tax's Clerk instance (`clerk.cornerstone-accounting.tax`) must stay exactly as it is so active and newly invited Tax clients are never disrupted. In production the shared staff routes (`/staff/*`, `/admin/*`) are therefore served from an alias of the **existing** Tax Netlify site under Payroll's root domain, while `cornerstone-accounting.tax` stays the public and client-portal host.
+
+| Host | Serves | Clerk instance |
+| --- | --- | --- |
+| `https://cornerstone-accounting.tax` (client origin) | public site, `/portal/*` | Tax (`clerk.cornerstone-accounting.tax`), unchanged |
+| `https://tax.shimizu-technology.com` (staff origin) | `/staff/*`, `/admin/*` | Payroll (`clerk.shimizu-technology.com`) |
+
+- **DNS:** `CNAME tax.shimizu-technology.com` pointing at the Tax Netlify site's Netlify domain.
+- **Netlify:** add `tax.shimizu-technology.com` as a domain alias on the existing Tax site (no second site) and let it provision TLS.
+- **Clerk (Payroll Production):** if Allowed Subdomains is enabled, confirm `tax.shimizu-technology.com` is permitted. Make no change to `clerk.cornerstone-accounting.tax` or Tax's Clerk instance.
+- **Netlify env (Tax):** `VITE_PAYROLL_CLERK_PUBLISHABLE_KEY`, `VITE_STAFF_SHARED_LOGIN_ORIGIN=https://tax.shimizu-technology.com`, `VITE_TAX_CLIENT_ORIGIN=https://cornerstone-accounting.tax`, and `VITE_STAFF_SHARED_LOGIN_ENABLED=true` (the flag that turns everything on).
+- **Render env (Tax API):** `PAYROLL_STAFF_ALLOWED_ORIGINS=https://tax.shimizu-technology.com` (comma-separated for several). It does double duty: it is the origin allow-list for Payroll staff verification **and** adds those origins to the Tax API CORS allow-list (with credentials), next to `FRONTEND_URL`. Invalid, blank, wildcard, non-HTTP(S) and path-bearing entries are ignored. Staff/admin email links (shared staff invitations, admin document-upload notices) use the first staff origin; client invitations and portal links stay on `FRONTEND_URL`.
+- **Everything is gated on the existing flags.** With `VITE_STAFF_SHARED_LOGIN_ENABLED` / `PAYROLL_SHARED_STAFF_LOGIN_ENABLED` off, the new origin variables do nothing on the client host and the API CORS allow-list stays exactly `FRONTEND_URL`, even if the variables are pre-staged.
+- **Frontend behavior** (before any Clerk provider mounts, so a publishable key never loads on the wrong host):
+  - Flag on: `/staff/*` and `/admin/*` on the client host move to the staff host (`/staff/sign-in?return_to=...`, preserving a validated path, query and hash). `/` on the staff host goes to `/staff/sign-in`; `/portal/*` and other public routes on the staff host move to the client host.
+  - Flag off (rollback): any request on the staff host moves back to the same path on the client host (`/staff*` resolves to the validated `/admin/*` destination, default `/admin`). Nothing redirects on the client host in either state, so there are no redirect loops.
+  - Unset, invalid, or equal origins: no redirects and no behavior change (same-origin dev/test).
+
 - **Rollout (enabling):**
   1. Ensure `VITE_PAYROLL_CLERK_PUBLISHABLE_KEY` and all backend `PAYROLL_*` / `TAX_STAFF_AUTH_SHARED_SECRET` variables are configured, and confirm `CLERK_ISSUER` resolves (explicitly set or derivable from `CLERK_JWKS_URL`).
   2. Complete the **Payroll side** prerequisites before enabling the frontend flag:
@@ -310,7 +330,7 @@ To prevent redirect loops for fenced staff accounts, always toggle the frontend 
      - Matching `TAX_STAFF_AUTH_SHARED_SECRET` is set on both Payroll and Tax.
      - Organization `tax_staff_shared_login_enabled` is enabled via the audited Payroll settings endpoint.
      - An active `TaxStaffAccessGrant` exists for each authorized staff user.
-  3. Set `VITE_STAFF_SHARED_LOGIN_ENABLED=true` on Netlify and finish deploying the frontend **before** enabling the backend flag.
+  3. Set `VITE_STAFF_SHARED_LOGIN_ENABLED=true` on Netlify (together with the split-origin variables above when using the custom domain alias) and finish deploying the frontend **before** enabling the backend flag.
   4. Set `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=true` on Render and deploy the backend.
 - **Rollback (disabling):**
   1. Set `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=false` on Render first so legacy Tax staff tokens are accepted again. Keep `PAYROLL_CLERK_ISSUER` set during rollback so Payroll-issuer tokens deterministically receive `403 shared_staff_login_disabled` (with `Cache-Control: no-store`) rather than `401 invalid_issuer`.
