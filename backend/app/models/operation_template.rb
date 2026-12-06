@@ -18,6 +18,12 @@ class OperationTemplate < ApplicationRecord
 
   scope :active, -> { where(is_active: true) }
   scope :ordered, -> { order(:name) }
+  scope :payroll, -> { where(category: "payroll") }
+  scope :non_payroll, -> { where.not(category: "payroll") }
+
+  def payroll?
+    category == "payroll"
+  end
 
   private
 

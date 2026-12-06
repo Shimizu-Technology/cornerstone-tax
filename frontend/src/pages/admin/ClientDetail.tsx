@@ -6,10 +6,12 @@ import type {
   ServiceType,
   ClientServiceType,
   OperationCycle,
+  OperationTemplate,
   OperationTemplateTask,
   ClientOperationAssignment,
   CurrentUser,
   ClientIntakeReview,
+  PayrollChecklistRetirementSummary,
 } from '../../lib/api'
 import { formatDate, formatDateTime } from '../../lib/dateUtils'
 import { getFilingStatusLabel } from '../../lib/constants'
@@ -18,6 +20,7 @@ import PrintableIntakeForm from '../../components/admin/PrintableIntakeForm'
 import { FadeUp } from '../../components/ui/MotionComponents'
 import NewTaxReturnModal from '../../components/admin/NewTaxReturnModal'
 import IntakeReviewPanel from '../../components/admin/IntakeReviewPanel'
+import PayrollChecklistRetirementModal from '../../components/admin/PayrollChecklistRetirementModal'
 
 interface Dependent {
   id: number
@@ -97,6 +100,7 @@ interface ClientDetail {
   system_kind?: 'internal' | null
   has_portal_access: boolean
   portal_invite_pending: boolean
+  payroll_checklist_retirement?: PayrollChecklistRetirementSummary | null
   intake_reviews?: ClientIntakeReview[]
   service_types: ClientServiceType[]
   contacts: ClientContact[]
@@ -224,13 +228,14 @@ export default function ClientDetailPage() {
 
   // Payroll checklist
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null)
-  const [operationTemplates, setOperationTemplates] = useState<{ id: number; name: string; is_active: boolean }[]>([])
+  const [operationTemplates, setOperationTemplates] = useState<{ id: number; name: string; category: OperationTemplate['category']; is_active: boolean }[]>([])
   const [operationAssignments, setOperationAssignments] = useState<ClientOperationAssignment[]>([])
   const [operationCycles, setOperationCycles] = useState<OperationCycle[]>([])
   const [selectedCycleId, setSelectedCycleId] = useState<number | null>(null)
   const [selectedCycle, setSelectedCycle] = useState<OperationCycle | null>(null)
   const [operationsLoading, setOperationsLoading] = useState(false)
   const [operationsError, setOperationsError] = useState<string | null>(null)
+  const [showRetirePayrollModal, setShowRetirePayrollModal] = useState(false)
   const [generateForm, setGenerateForm] = useState({
     operation_template_id: '',
     period_start: '',
@@ -282,6 +287,7 @@ export default function ClientDetailPage() {
           templatesResult.data.operation_templates.map(t => ({
             id: t.id,
             name: t.name,
+            category: t.category,
             is_active: t.is_active,
           }))
         )
@@ -723,11 +729,23 @@ export default function ClientDetailPage() {
   }
 
   const latestReturn = client.tax_returns[0]
+  const payrollRetirement = client.payroll_checklist_retirement || null
   const activeCycle = operationCycles.find(c => c.status === 'active') || null
   const cycleTasks = selectedCycle?.tasks || []
   const unassignedTemplateOptions = operationTemplates.filter(
-    template => template.is_active && !operationAssignments.some(a => a.operation_template_id === template.id)
+    template =>
+      template.is_active &&
+      !(payrollRetirement && template.category === 'payroll') &&
+      !operationAssignments.some(a => a.operation_template_id === template.id)
   )
+  const generatableAssignments = operationAssignments.filter(
+    a => a.assignment_status === 'active' && !(payrollRetirement && a.operation_template_category === 'payroll')
+  )
+  const generatableFallbackTemplates = operationTemplates.filter(
+    t => t.is_active && !(payrollRetirement && t.category === 'payroll')
+  )
+  const hasPayrollChecklistData = operationAssignments.some(a => a.operation_template_category === 'payroll') ||
+    operationCycles.some(c => c.operation_template_category === 'payroll')
 
   return (
     <>
@@ -1098,19 +1116,81 @@ export default function ClientDetailPage() {
             )}
           </div>
 
-          {/* Payroll Checklist */}
+          {/* Payroll Checklist & Recurring Operations */}
           <div className="bg-white rounded-xl shadow-sm hover:shadow-md transition-shadow p-6">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
               <div>
-                <h2 className="text-lg font-semibold text-gray-900">Payroll Checklist</h2>
-                <p className="text-sm text-gray-500">Track payroll-period steps for this client in one place.</p>
+                <h2 className="text-lg font-semibold text-gray-900">Payroll Checklist &amp; Operations</h2>
+                <p className="text-sm text-gray-500">
+                  {payrollRetirement
+                    ? 'Payroll checklist tracking moved to Cornerstone Payroll Run Board. Non-payroll operations stay active here.'
+                    : 'Track payroll-period and recurring operation steps for this client in one place.'}
+                </p>
               </div>
-              {activeCycle && (
-                <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-700 self-start">
-                  Active Period: {activeCycle.cycle_label}
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-2 self-start">
+                {payrollRetirement ? (
+                  <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200">
+                    Payroll Checklist Retired
+                  </span>
+                ) : (
+                  <>
+                    {activeCycle && (
+                      <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-700">
+                        Active Period: {activeCycle.cycle_label}
+                      </span>
+                    )}
+                    {currentUser?.is_admin && hasPayrollChecklistData && (
+                      <button
+                        type="button"
+                        onClick={() => setShowRetirePayrollModal(true)}
+                        className="min-h-9 px-3 py-1.5 rounded-lg border border-primary text-xs font-medium text-primary hover:bg-primary hover:text-white transition-colors"
+                      >
+                        Retire Payroll Checklist
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
+
+            {payrollRetirement && (
+              <div className="mb-4 p-4 rounded-xl border border-slate-300 bg-slate-50 space-y-2 text-sm">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-primary-dark">
+                      Moved to Cornerstone Payroll Run Board on {formatDate(payrollRetirement.retired_at)}
+                    </p>
+                    <p className="text-xs text-gray-600 mt-0.5">
+                      C-03 verification: {payrollRetirement.c03_verification_reference} (verified by {payrollRetirement.c03_verified_by}).
+                      {payrollRetirement.open_cycles_accounted_count > 0 && (
+                        <>
+                          {' '}
+                          {payrollRetirement.open_cycles_accounted_count} open cycle{payrollRetirement.open_cycles_accounted_count === 1 ? '' : 's'} accounted for
+                          {payrollRetirement.transferred_steps_count > 0 ? ` (${payrollRetirement.transferred_steps_count} transferred to C-03)` : ''}.
+                        </>
+                      )}
+                    </p>
+                  </div>
+                  {payrollRetirement.payroll_run_board_url ? (
+                    <a
+                      href={payrollRetirement.payroll_run_board_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-10 inline-flex items-center px-3.5 py-2 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary-dark self-start"
+                    >
+                      Open Payroll Run Board ↗
+                    </a>
+                  ) : (
+                    <span className="px-3 py-1.5 rounded-lg bg-white border border-neutral-warm text-xs font-medium text-primary-dark self-start">
+                      {payrollRetirement.payroll_run_board_label}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-gray-600">
+                  Automatic and manual Tax payroll checklist writes are disabled for this client. Historical payroll cycles below are read-only; non-payroll operations and the Daily Task Board continue normally.
+                </p>
+              </div>
+            )}
 
             {operationsError && (
               <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
@@ -1140,21 +1220,27 @@ export default function ClientDetailPage() {
                                   {assignment.operation_template_name || `Template #${assignment.operation_template_id}`}
                                 </span>
                                 <span className={`px-2 py-0.5 rounded text-xs font-medium ${
-                                  assignment.assignment_status === 'active' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
+                                  assignment.payroll_retired
+                                    ? 'bg-slate-200 text-slate-700'
+                                    : assignment.assignment_status === 'active'
+                                      ? 'bg-emerald-100 text-emerald-700'
+                                      : 'bg-amber-100 text-amber-700'
                                 }`}>
-                                  {assignment.assignment_status}
+                                  {assignment.payroll_retired ? 'retired (Payroll Run Board)' : assignment.assignment_status}
                                 </span>
                                 <span className="px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-700">
                                   {assignment.excluded_template_task_ids.length} disabled step{assignment.excluded_template_task_ids.length === 1 ? '' : 's'}
                                 </span>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => handleToggleAssignmentEditor(assignment)}
-                                className="min-h-11 px-3 py-2 rounded-lg border border-secondary-dark text-xs font-medium text-primary hover:bg-secondary"
-                              >
-                                {editingAssignmentId === assignment.id ? 'Close Steps' : 'Edit Applicable Steps'}
-                              </button>
+                              {!assignment.payroll_retired && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleAssignmentEditor(assignment)}
+                                  className="min-h-11 px-3 py-2 rounded-lg border border-secondary-dark text-xs font-medium text-primary hover:bg-secondary"
+                                >
+                                  {editingAssignmentId === assignment.id ? 'Close Steps' : 'Edit Applicable Steps'}
+                                </button>
+                              )}
                             </div>
 
                             {editingAssignmentId === assignment.id && (
@@ -1246,7 +1332,9 @@ export default function ClientDetailPage() {
                 {/* Manual Generate */}
                 {currentUser?.is_admin && (
                   <div className="p-4 border border-secondary-dark rounded-xl">
-                    <h3 className="text-sm font-semibold text-gray-900 mb-3">Generate Payroll Period</h3>
+                    <h3 className="text-sm font-semibold text-gray-900 mb-3">
+                      {payrollRetirement ? 'Generate Non-Payroll Operation Period' : 'Generate Payroll / Operation Period'}
+                    </h3>
                     <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
                       <select
                         value={generateForm.operation_template_id}
@@ -1254,13 +1342,13 @@ export default function ClientDetailPage() {
                         className="px-3 py-2 border border-secondary-dark rounded-lg text-sm"
                       >
                         <option value="">Checklist template...</option>
-                        {operationAssignments.filter(a => a.assignment_status === 'active').map(assignment => (
+                        {generatableAssignments.map(assignment => (
                           <option key={assignment.id} value={assignment.operation_template_id}>
                             {assignment.operation_template_name || `Template #${assignment.operation_template_id}`}
                           </option>
                         ))}
-                        {operationAssignments.length === 0 &&
-                          operationTemplates.filter(t => t.is_active).map(template => (
+                        {generatableAssignments.length === 0 &&
+                          generatableFallbackTemplates.map(template => (
                             <option key={template.id} value={template.id}>{template.name}</option>
                           ))
                         }
@@ -1340,14 +1428,29 @@ export default function ClientDetailPage() {
                         </div>
 
                         <p className="text-sm text-gray-600">
-                          Use the Payroll Checklist Board for simple checkbox updates, notes, and proof on each step.
+                          {selectedCycle.read_only
+                            ? 'Preserved read-only historical payroll cycle. New payroll runs are tracked on Cornerstone Payroll Run Board.'
+                            : 'Use the Payroll Checklist Board for simple checkbox updates, notes, and proof on each step.'}
                         </p>
-                        <Link
-                          to="/admin/operations"
-                          className="min-h-11 inline-flex items-center px-4 py-2 rounded-lg bg-primary text-white text-sm font-medium hover:bg-primary-dark"
-                        >
-                          Open Payroll Checklist Board
-                        </Link>
+                        {selectedCycle.read_only ? (
+                          payrollRetirement?.payroll_run_board_url ? (
+                            <a
+                              href={payrollRetirement.payroll_run_board_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-11 inline-flex items-center px-4 py-2 rounded-lg bg-primary text-white text-sm font-medium hover:bg-primary-dark"
+                            >
+                              Open Payroll Run Board ↗
+                            </a>
+                          ) : null
+                        ) : (
+                          <Link
+                            to="/admin/operations"
+                            className="min-h-11 inline-flex items-center px-4 py-2 rounded-lg bg-primary text-white text-sm font-medium hover:bg-primary-dark"
+                          >
+                            Open Payroll Checklist Board
+                          </Link>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1997,6 +2100,21 @@ export default function ClientDetailPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {showRetirePayrollModal && (
+        <PayrollChecklistRetirementModal
+          clientId={client.id}
+          clientName={client.business_name || client.full_name}
+          defaultVerifiedBy={currentUser?.full_name || ''}
+          onClose={() => setShowRetirePayrollModal(false)}
+          onRetired={() => {
+            setShowRetirePayrollModal(false)
+            void loadClient()
+            void loadOperations()
+            void loadAuditLogs()
+          }}
+        />
       )}
     </div>
     </FadeUp>

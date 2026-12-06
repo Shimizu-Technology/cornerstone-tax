@@ -39,6 +39,7 @@ Rails.application.routes.draw do
         end
         resources :contacts, controller: "client_contacts", only: [:index, :create, :update, :destroy]
         resources :operation_assignments, controller: "client_operation_assignments", only: [:index, :create]
+        resource :payroll_checklist_retirement, controller: "payroll_checklist_retirements", only: [:show, :create]
         resources :operation_cycles, controller: "operation_cycles", only: [:index] do
           collection do
             post :generate

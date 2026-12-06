@@ -16,9 +16,18 @@ class OperationCycle < ApplicationRecord
   validates :generation_mode, inclusion: { in: GENERATION_MODES }
   validates :operation_template_id, uniqueness: { scope: [:client_id, :period_start, :period_end] }
   validate :period_range_is_valid
+  validate :cannot_write_payroll_cycle_when_retired
 
   scope :active, -> { where(status: "active") }
   scope :recent_first, -> { order(period_start: :desc, created_at: :desc) }
+
+  def payroll?
+    operation_template&.payroll? || false
+  end
+
+  def payroll_checklist_read_only?
+    payroll? && (client&.payroll_checklist_retired? || false)
+  end
 
   private
 
@@ -26,5 +35,12 @@ class OperationCycle < ApplicationRecord
     return if period_start.blank? || period_end.blank? || period_end >= period_start
 
     errors.add(:period_end, "must be on or after period start")
+  end
+
+  def cannot_write_payroll_cycle_when_retired
+    return unless payroll? && client_id.present?
+    return unless ClientPayrollChecklistRetirement.exists?(client_id: client_id)
+
+    errors.add(:base, ClientPayrollChecklistRetirement::RETIRED_ERROR_MESSAGE)
   end
 end

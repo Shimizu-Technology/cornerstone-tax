@@ -4,6 +4,8 @@ module Api
   module V1
     class PayrollChecklistsController < BaseController
       MAX_BOARD_PERIODS = 52
+      MAX_RETIRED_HISTORY_PERIODS = 12
+
       before_action :authenticate_user!
       before_action :require_staff!
 
@@ -16,11 +18,27 @@ module Api
         end
 
         periods = build_periods(start_date, end_date)
+        serialized_periods = periods.map do |period|
+          {
+            start: period[:start].iso8601,
+            end: period[:end].iso8601,
+            label: period_label(period[:start], period[:end])
+          }
+        end
+
+        retired_clients = build_retired_clients_payload
+
         assignments = ClientOperationAssignment
           .includes(:operation_template)
           .joins(:operation_template)
           .where(assignment_status: "active")
           .where(operation_templates: { category: "payroll", is_active: true })
+          .where(
+            "NOT EXISTS (" \
+            "SELECT 1 FROM client_payroll_checklist_retirements cpcr " \
+            "WHERE cpcr.client_id = client_operation_assignments.client_id" \
+            ")"
+          )
           .order(created_at: :desc)
           .group_by(&:client_id)
           .transform_values { |list| list.first }
@@ -29,21 +47,17 @@ module Api
 
         if client_ids.empty?
           return render json: {
-            periods: periods.map do |period|
-              {
-                start: period[:start].iso8601,
-                end: period[:end].iso8601,
-                label: period_label(period[:start], period[:end])
-              }
-            end,
-            rows: []
+            periods: serialized_periods,
+            rows: [],
+            retired_clients: retired_clients,
+            handoff_summary: handoff_summary(pending_count: 0, retired_count: retired_clients.size)
           }
         end
 
         cycles = OperationCycle
           .includes(:operation_tasks)
           .where(client_id: client_ids, operation_template_id: payroll_template_ids, period_start: periods.first[:start]..periods.last[:start])
-        cycles_by_key = cycles.index_by { |cycle| [cycle.client_id, cycle.operation_template_id, cycle.period_start, cycle.period_end] }
+        cycles_by_key = cycles.index_by { |cycle| [ cycle.client_id, cycle.operation_template_id, cycle.period_start, cycle.period_end ] }
         cycle_counts = cycles.each_with_object({}) do |cycle, memo|
           tasks = cycle.operation_tasks.to_a
           memo[cycle.id] = {
@@ -66,7 +80,7 @@ module Api
           expected_total = PayrollChecklistTemplateService::DEFAULT_STEPS.size if expected_total.zero?
 
           cells = periods.map do |period|
-            cycle = cycles_by_key[[client.id, preferred_template_id, period[:start], period[:end]]]
+            cycle = cycles_by_key[[ client.id, preferred_template_id, period[:start], period[:end] ]]
             done_count = cycle ? cycle_counts.dig(cycle.id, :done_count) : 0
             total_count = cycle ? cycle_counts.dig(cycle.id, :total_count) : expected_total
 
@@ -88,18 +102,65 @@ module Api
         end
 
         render json: {
-          periods: periods.map do |period|
-            {
-              start: period[:start].iso8601,
-              end: period[:end].iso8601,
-              label: period_label(period[:start], period[:end])
-            }
-          end,
-          rows: rows
+          periods: serialized_periods,
+          rows: rows,
+          retired_clients: retired_clients,
+          handoff_summary: handoff_summary(pending_count: rows.size, retired_count: retired_clients.size)
         }
       end
 
       private
+
+      def build_retired_clients_payload
+        retirements = ClientPayrollChecklistRetirement
+          .includes(:retired_by, :client)
+          .order(retired_at: :desc)
+          .to_a
+        return [] if retirements.empty?
+
+        retired_client_ids = retirements.map(&:client_id)
+        historical_cycles = OperationCycle
+          .includes(:operation_tasks, :operation_template)
+          .joins(:operation_template)
+          .where(client_id: retired_client_ids, operation_templates: { category: "payroll" })
+          .recent_first
+          .to_a
+        cycles_by_client_id = historical_cycles.group_by(&:client_id)
+
+        retirements.map do |retirement|
+          client = retirement.client
+          client_cycles = cycles_by_client_id[client.id] || []
+
+          {
+            client_id: client.id,
+            client_name: client.full_name,
+            retirement: retirement.as_summary_json,
+            historical_periods_count: client_cycles.size,
+            historical_periods: client_cycles.first(MAX_RETIRED_HISTORY_PERIODS).map do |cycle|
+              tasks = cycle.operation_tasks.to_a
+              {
+                checklist_period_id: cycle.id,
+                cycle_label: cycle.cycle_label,
+                period_start: cycle.period_start.iso8601,
+                period_end: cycle.period_end.iso8601,
+                label: period_label(cycle.period_start, cycle.period_end),
+                done_count: tasks.count { |task| task.status == "done" },
+                total_count: tasks.size,
+                status: cycle.status == "cancelled" ? "transferred" : checklist_period_status(cycle.status)
+              }
+            end
+          }
+        end
+      end
+
+      def handoff_summary(pending_count:, retired_count:)
+        {
+          pending_count: pending_count,
+          retired_count: retired_count,
+          payroll_run_board_url: ClientPayrollChecklistRetirement.default_payroll_run_board_url,
+          payroll_run_board_label: ClientPayrollChecklistRetirement::PAYROLL_RUN_BOARD_DESTINATION_LABEL
+        }
+      end
 
       def parse_date(value)
         return nil if value.blank?

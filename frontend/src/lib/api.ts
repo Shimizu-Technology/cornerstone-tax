@@ -414,6 +414,7 @@ export interface ClientDetailResponse {
     notification_preference: string;
     has_portal_access: boolean;
     portal_invite_pending: boolean;
+    payroll_checklist_retirement?: PayrollChecklistRetirementSummary | null;
     intake_reviews?: ClientIntakeReview[];
     service_types: ClientServiceType[];
     contacts: ClientContact[];
@@ -1554,6 +1555,8 @@ export interface ClientOperationAssignment {
   client_id: number;
   operation_template_id: number;
   operation_template_name: string | null;
+  operation_template_category?: OperationTemplate['category'] | null;
+  payroll_retired?: boolean;
   auto_generate: boolean;
   assignment_status: 'active' | 'paused';
   starts_on: string | null;
@@ -1564,11 +1567,121 @@ export interface ClientOperationAssignment {
   updated_at: string;
 }
 
+export interface PayrollChecklistStepDisposition {
+  operation_task_id: number;
+  title: string;
+  position: number;
+  previous_status: string;
+  disposition: 'completed_in_tax' | 'transferred_to_c03';
+  c03_step_key: string;
+  c03_label: string;
+  owner: string;
+  proof: string;
+  note: string | null;
+}
+
+export interface PayrollChecklistCycleDisposition {
+  operation_cycle_id: number;
+  cycle_label: string;
+  period_start: string;
+  period_end: string;
+  previous_status: string;
+  final_status: 'completed' | 'cancelled';
+  steps: PayrollChecklistStepDisposition[];
+}
+
+export interface PayrollChecklistRetirementSummary {
+  id: number;
+  client_id: number;
+  retired_at: string;
+  retired_by: { id: number; name: string } | null;
+  c03_verified_at: string;
+  c03_verified_by: string;
+  c03_verification_reference: string;
+  payroll_company_id: string | null;
+  payroll_run_board_url: string | null;
+  payroll_run_board_label: string;
+  notes: string | null;
+  open_cycles_disposition: PayrollChecklistCycleDisposition[];
+  open_cycles_accounted_count: number;
+  transferred_steps_count: number;
+  completed_at_handoff_steps_count: number;
+}
+
+export interface PayrollChecklistRetirementPreflightCycle {
+  id: number;
+  cycle_label: string;
+  operation_template_name: string | null;
+  period_start: string;
+  period_end: string;
+  pay_date: string | null;
+  status: string;
+  done_count: number;
+  total_count: number;
+  outstanding_count: number;
+  tasks: Array<{
+    id: number;
+    title: string;
+    position: number;
+    status: string;
+    done: boolean;
+    assigned_to: { id: number; name: string } | null;
+    notes: string | null;
+    proof_url: string | null;
+    evidence_note: string | null;
+    c03_step_key: string;
+    c03_label: string;
+  }>;
+}
+
+export interface PayrollChecklistRetirementPreflightResponse {
+  client_id: number;
+  client_name: string;
+  status: 'pending' | 'retired';
+  payroll_run_board_url: string | null;
+  payroll_run_board_label: string;
+  active_payroll_assignments_count: number;
+  historical_payroll_cycles_count: number;
+  open_payroll_cycles: PayrollChecklistRetirementPreflightCycle[];
+  outstanding_steps_count: number;
+  ready_without_step_dispositions: boolean;
+  retirement: PayrollChecklistRetirementSummary | null;
+}
+
+export interface PayrollChecklistRetiredHistoricalPeriod {
+  checklist_period_id: number;
+  cycle_label: string;
+  period_start: string;
+  period_end: string;
+  label: string;
+  done_count: number;
+  total_count: number;
+  status: 'open' | 'completed' | 'transferred';
+}
+
+export interface PayrollChecklistRetiredClientEntry {
+  client_id: number;
+  client_name: string;
+  retirement: PayrollChecklistRetirementSummary;
+  historical_periods_count: number;
+  historical_periods: PayrollChecklistRetiredHistoricalPeriod[];
+}
+
+export interface PayrollChecklistHandoffSummary {
+  pending_count: number;
+  retired_count: number;
+  payroll_run_board_url: string | null;
+  payroll_run_board_label: string;
+}
+
 export interface OperationTaskItem {
   id: number;
   operation_cycle_id: number;
   cycle_label?: string | null;
   operation_template_name?: string | null;
+  operation_template_category?: OperationTemplate['category'] | null;
+  read_only?: boolean;
+  handoff_disposition?: PayrollChecklistStepDisposition | null;
   operation_template_task_id: number;
   client_id: number;
   client_name?: string | null;
@@ -1606,12 +1719,16 @@ export interface OperationCycle {
   client_id: number;
   operation_template_id: number;
   operation_template_name: string | null;
+  operation_template_category?: OperationTemplate['category'] | null;
   client_operation_assignment_id: number | null;
   period_start: string;
   period_end: string;
   cycle_label: string;
   generation_mode: 'auto' | 'manual';
   status: 'active' | 'completed' | 'cancelled';
+  read_only?: boolean;
+  payroll_checklist_retirement?: PayrollChecklistRetirementSummary | null;
+  cycle_disposition?: PayrollChecklistCycleDisposition | null;
   generated_at: string | null;
   generated_by: { id: number; name: string } | null;
   created_at: string;
@@ -1659,6 +1776,8 @@ export interface PayrollChecklistBoardResponse {
     client_name: string;
     cells: PayrollChecklistPeriodCell[];
   }>;
+  retired_clients?: PayrollChecklistRetiredClientEntry[];
+  handoff_summary?: PayrollChecklistHandoffSummary;
 }
 
 export interface PayrollChecklistPeriodDetailResponse {
@@ -1669,7 +1788,7 @@ export interface PayrollChecklistPeriodDetailResponse {
     start: string;
     end: string;
     pay_date: string | null;
-    status: 'open' | 'completed';
+    status: 'open' | 'completed' | 'transferred';
     done_count: number;
     total_count: number;
   };
@@ -1684,7 +1803,11 @@ export interface PayrollChecklistPeriodDetailResponse {
     completed_by: { id: number; name: string } | null;
     note: string | null;
     proof_url: string | null;
+    handoff_disposition?: PayrollChecklistStepDisposition | null;
   }>;
+  read_only?: boolean;
+  retirement?: PayrollChecklistRetirementSummary | null;
+  cycle_disposition?: PayrollChecklistCycleDisposition | null;
 }
 
 // Daily Tasks
@@ -2083,6 +2206,37 @@ export const api = {
     fetchApi<{ period: { id: number; status: 'open' } }>(`/api/v1/payroll_checklists/periods/${periodId}/reopen`, {
       method: 'POST',
     }),
+
+  // Client-by-client payroll checklist retirement (C-03 handoff)
+  getPayrollChecklistRetirement: (clientId: number) =>
+    fetchApi<PayrollChecklistRetirementPreflightResponse>(`/api/v1/clients/${clientId}/payroll_checklist_retirement`),
+
+  retirePayrollChecklist: (
+    clientId: number,
+    data: {
+      c03_verified_at: string;
+      c03_verified_by: string;
+      c03_verification_reference: string;
+      payroll_company_id?: string;
+      payroll_run_board_url?: string;
+      notes?: string;
+      idempotency_key?: string;
+      step_dispositions: Array<{
+        operation_task_id: number;
+        disposition: 'completed_in_tax' | 'transferred_to_c03';
+        owner: string;
+        proof: string;
+        note?: string;
+      }>;
+    }
+  ) =>
+    fetchApi<{ retirement: PayrollChecklistRetirementSummary; idempotent_replay: boolean }>(
+      `/api/v1/clients/${clientId}/payroll_checklist_retirement`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ retirement: data }),
+      }
+    ),
 
   // Operation Tasks
   updateOperationTask: (taskId: number, data: Partial<{

@@ -3,6 +3,8 @@
 module Api
   module V1
     class ClientOperationAssignmentsController < BaseController
+      include PayrollChecklistRetirable
+
       before_action :authenticate_user!
       before_action :require_admin!
       before_action :set_client, only: [:index, :create]
@@ -10,8 +12,9 @@ module Api
 
       # GET /api/v1/clients/:client_id/operation_assignments
       def index
+        retired = @client.payroll_checklist_retired?
         assignments = @client.client_operation_assignments.includes(:operation_template).order(created_at: :desc)
-        render json: { assignments: assignments.map { |assignment| serialize_assignment(assignment) } }
+        render json: { assignments: assignments.map { |assignment| serialize_assignment(assignment, client_retired: retired) } }
       end
 
       # POST /api/v1/clients/:client_id/operation_assignments
@@ -25,21 +28,39 @@ module Api
           attrs[:cadence_anchor] ||= attrs[:starts_on] || Date.current
         end
 
-        assignment = @client.client_operation_assignments.new(attrs)
-
-        if assignment.save
-          render json: { assignment: serialize_assignment(assignment) }, status: :created
+        if template&.payroll?
+          outcome = with_payroll_write_fence(@client) do
+            assignment = @client.client_operation_assignments.new(attrs)
+            assignment.save ? { ok: true, assignment: assignment } : { ok: false, error: assignment.errors.full_messages.join(", ") }
+          end
+          return if performed?
         else
-          render json: { error: assignment.errors.full_messages.join(", ") }, status: :unprocessable_entity
+          assignment = @client.client_operation_assignments.new(attrs)
+          outcome = assignment.save ? { ok: true, assignment: assignment } : { ok: false, error: assignment.errors.full_messages.join(", ") }
+        end
+
+        if outcome[:ok]
+          render json: { assignment: serialize_assignment(outcome[:assignment]) }, status: :created
+        else
+          render json: { error: outcome[:error] }, status: :unprocessable_entity
         end
       end
 
       # PATCH /api/v1/client_operation_assignments/:id
       def update
-        if @assignment.update(assignment_params)
-          render json: { assignment: serialize_assignment(@assignment) }
+        if @assignment.payroll?
+          outcome = with_payroll_write_fence(@assignment.client) do
+            @assignment.update(assignment_params) ? { ok: true } : { ok: false, error: @assignment.errors.full_messages.join(", ") }
+          end
+          return if performed?
         else
-          render json: { error: @assignment.errors.full_messages.join(", ") }, status: :unprocessable_entity
+          outcome = @assignment.update(assignment_params) ? { ok: true } : { ok: false, error: @assignment.errors.full_messages.join(", ") }
+        end
+
+        if outcome[:ok]
+          render json: { assignment: serialize_assignment(@assignment.reload) }
+        else
+          render json: { error: outcome[:error] }, status: :unprocessable_entity
         end
       end
 
@@ -54,7 +75,7 @@ module Api
         # Join through client to ensure assignment belongs to a valid client
         @assignment = ClientOperationAssignment
           .joins(:client)
-          .includes(:operation_template)
+          .includes(:client, :operation_template)
           .find(params[:id])
       end
 
@@ -69,12 +90,15 @@ module Api
         )
       end
 
-      def serialize_assignment(assignment)
+      def serialize_assignment(assignment, client_retired: nil)
+        is_retired = client_retired.nil? ? assignment.payroll_retired? : (assignment.payroll? && client_retired)
         {
           id: assignment.id,
           client_id: assignment.client_id,
           operation_template_id: assignment.operation_template_id,
           operation_template_name: assignment.operation_template&.name,
+          operation_template_category: assignment.operation_template&.category,
+          payroll_retired: is_retired,
           auto_generate: assignment.auto_generate,
           assignment_status: assignment.assignment_status,
           starts_on: assignment.starts_on,

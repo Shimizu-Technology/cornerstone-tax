@@ -29,6 +29,9 @@ class Client < ApplicationRecord
   has_many :operation_cycles, dependent: :destroy
   has_many :operation_tasks, dependent: :destroy
   has_many :daily_tasks, dependent: :nullify
+  has_one :payroll_checklist_retirement,
+          class_name: "ClientPayrollChecklistRetirement",
+          dependent: :restrict_with_error
 
   validates :first_name, presence: true
   validates :last_name, presence: true
@@ -43,6 +46,8 @@ class Client < ApplicationRecord
   scope :service_only, -> { where(has_tax_returns: false) }
   scope :active, -> { where(archived_at: nil) }
   scope :archived, -> { where.not(archived_at: nil) }
+  scope :payroll_checklist_retired, -> { joins(:payroll_checklist_retirement) }
+  scope :payroll_checklist_pending, -> { left_outer_joins(:payroll_checklist_retirement).where(client_payroll_checklist_retirements: { id: nil }) }
   # Legacy alias for backward compatibility
   scope :tax_clients, -> { with_tax_returns }
 
@@ -89,6 +94,19 @@ class Client < ApplicationRecord
 
   def unarchive!
     update!(archived_at: nil)
+  end
+
+  def payroll_checklist_retired?
+    if association(:payroll_checklist_retirement).loaded?
+      payroll_checklist_retirement.present?
+    else
+      ClientPayrollChecklistRetirement.exists?(client_id: id)
+    end
+  end
+
+  # Uncached DB check used inside Client.lock! write transactions.
+  def payroll_checklist_retired_now?
+    ClientPayrollChecklistRetirement.exists?(client_id: id)
   end
 
   # Encrypt sensitive bank information at rest

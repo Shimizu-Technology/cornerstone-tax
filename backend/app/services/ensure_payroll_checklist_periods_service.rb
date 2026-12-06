@@ -9,10 +9,12 @@ class EnsurePayrollChecklistPeriodsService
 
   def call
     @assignments.find_each do |assignment|
+      next if assignment.operation_template.blank? || !assignment.operation_template.is_active?
+      next if assignment.operation_template.payroll? && ClientPayrollChecklistRetirement.exists?(client_id: assignment.client_id)
+
       @period_starts.each do |period_start|
         period_end = period_start + 13.days
         next unless assignment_active_for_period?(assignment, period_start, period_end)
-        next if assignment.operation_template.blank? || !assignment.operation_template.is_active?
         next if OperationCycle.exists?(
           client_id: assignment.client_id,
           operation_template_id: assignment.operation_template_id,

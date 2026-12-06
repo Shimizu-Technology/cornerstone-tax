@@ -104,6 +104,7 @@ module Api
           :service_types,
           :client_contacts,
           :user,
+          { payroll_checklist_retirement: :retired_by },
           tax_returns: [:workflow_stage, :income_sources, :workflow_events, :assigned_to]
         ).find(params[:id])
 
@@ -402,6 +403,7 @@ module Api
           notification_preference: client.notification_preference,
           has_portal_access: client.user&.portal_active? || false,
           portal_invite_pending: client.user&.portal_invite_pending? || false,
+          payroll_checklist_retirement: client.payroll_checklist_retirement&.as_summary_json,
           intake_reviews: pending_intake_reviews(client),
           service_types: client.service_types.map do |st|
             { id: st.id, name: st.name, color: st.color, description: st.description }

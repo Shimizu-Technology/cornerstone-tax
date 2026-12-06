@@ -1,9 +1,10 @@
 # frozen_string_literal: true
 
 class GenerateOperationCycleService
-  Result = Struct.new(:success, :cycle, :errors, :duplicate, keyword_init: true) do
+  Result = Struct.new(:success, :cycle, :errors, :duplicate, :retired, keyword_init: true) do
     def success? = success
     def duplicate? = duplicate
+    def retired? = !!retired
   end
 
   def initialize(client:, operation_template:, period_start:, period_end:, generation_mode:, generated_by:, assignment: nil, pay_date: nil)
@@ -23,18 +24,29 @@ class GenerateOperationCycleService
     return failure("Period end must be on or after period start") if @period_end < @period_start
     return failure("Operation template is not active") unless @operation_template.is_active?
 
-    if OperationCycle.exists?(
-      client_id: @client.id,
-      operation_template_id: @operation_template.id,
-      period_start: @period_start,
-      period_end: @period_end
-    )
-      return Result.new(success: false, cycle: nil, errors: ["Operation cycle already exists for this period"], duplicate: true)
-    end
-
     cycle = nil
+    retired_hit = false
+    duplicate_hit = false
 
     ActiveRecord::Base.transaction do
+      if @operation_template.payroll?
+        @client.lock!
+        if @client.payroll_checklist_retired_now?
+          retired_hit = true
+          next
+        end
+      end
+
+      if OperationCycle.exists?(
+        client_id: @client.id,
+        operation_template_id: @operation_template.id,
+        period_start: @period_start,
+        period_end: @period_end
+      )
+        duplicate_hit = true
+        next
+      end
+
       cycle = OperationCycle.create!(
         client: @client,
         operation_template: @operation_template,
@@ -51,16 +63,36 @@ class GenerateOperationCycleService
       build_tasks!(cycle)
     end
 
-    Result.new(success: true, cycle: cycle, errors: [], duplicate: false)
+    if retired_hit
+      return Result.new(
+        success: false,
+        cycle: nil,
+        errors: [ ClientPayrollChecklistRetirement::RETIRED_ERROR_MESSAGE ],
+        duplicate: false,
+        retired: true
+      )
+    end
+
+    if duplicate_hit
+      return Result.new(
+        success: false,
+        cycle: nil,
+        errors: [ "Operation cycle already exists for this period" ],
+        duplicate: true,
+        retired: false
+      )
+    end
+
+    Result.new(success: true, cycle: cycle, errors: [], duplicate: false, retired: false)
   rescue ActiveRecord::RecordInvalid => e
     # Explicit duplicate handling for race conditions hitting unique index
     if e.record.is_a?(OperationCycle) && e.record.errors.added?(:period_start, :taken)
-      Result.new(success: false, cycle: nil, errors: ["Operation cycle already exists for this period"], duplicate: true)
+      Result.new(success: false, cycle: nil, errors: [ "Operation cycle already exists for this period" ], duplicate: true, retired: false)
     else
       failure(e.record.errors.full_messages)
     end
   rescue ActiveRecord::RecordNotUnique
-    Result.new(success: false, cycle: nil, errors: ["Operation cycle already exists for this period"], duplicate: true)
+    Result.new(success: false, cycle: nil, errors: [ "Operation cycle already exists for this period" ], duplicate: true, retired: false)
   rescue StandardError => e
     failure(e.message)
   end
@@ -99,6 +131,6 @@ class GenerateOperationCycleService
 
   def failure(message)
     errors = message.is_a?(Array) ? message : [message]
-    Result.new(success: false, cycle: nil, errors: errors, duplicate: false)
+    Result.new(success: false, cycle: nil, errors: errors, duplicate: false, retired: false)
   end
 end
