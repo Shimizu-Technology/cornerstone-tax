@@ -2,19 +2,53 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FadeUp } from '../../components/ui/MotionComponents'
 import { api } from '../../lib/api'
 import type { AdminUser } from '../../lib/api'
+import { isSharedStaffLoginFlagEnabled } from '../../lib/authConfiguration'
 import { formatDate, formatDateISO } from '../../lib/dateUtils'
 
 type Tab = 'team' | 'clients'
 type TeamView = 'active' | 'terminated'
 
-function UserStatusBadge({ user }: { user: AdminUser }) {
+function UserStatusBadge({ user, showSharedIdentity }: { user: AdminUser; showSharedIdentity: boolean }) {
+  const isStaff = user.role !== 'client'
   if (user.employment_status === 'terminated') {
-    return <span className="inline-flex rounded-full border border-stone-300 bg-stone-100 px-2.5 py-1 text-xs font-semibold text-stone-700">Terminated</span>
+    return (
+      <div className="inline-flex flex-col items-start gap-1">
+        <span className="inline-flex rounded-full border border-stone-300 bg-stone-100 px-2.5 py-1 text-xs font-semibold text-stone-700">Terminated</span>
+        {isStaff && (
+          <span className="text-xs text-gray-500">Tax User ID #{user.id}</span>
+        )}
+      </div>
+    )
+  }
+  if (user.is_pending && user.awaiting_payroll_link) {
+    return (
+      <div className="inline-flex flex-col items-start gap-1">
+        <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">Awaiting Payroll link</span>
+        <span className="text-xs text-gray-500">Tax User ID #{user.id} · Link in Payroll</span>
+      </div>
+    )
   }
   if (user.is_pending) {
-    return <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">Invite pending</span>
+    return (
+      <div className="inline-flex flex-col items-start gap-1">
+        <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">Invite pending</span>
+        {isStaff && (
+          <span className="text-xs text-gray-500">Tax User ID #{user.id}</span>
+        )}
+      </div>
+    )
   }
-  return <span className="inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800">Active</span>
+  return (
+    <div className="inline-flex flex-col items-start gap-1">
+      <span className="inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800">Active</span>
+      {isStaff && (
+        <span className="text-xs text-gray-500">Tax User ID #{user.id}</span>
+      )}
+      {showSharedIdentity && user.payroll_identity_linked && (
+        <span className="text-xs text-gray-500">Payroll MFA linked</span>
+      )}
+    </div>
+  )
 }
 
 function HistorySummary({ user }: { user: AdminUser }) {
@@ -32,6 +66,10 @@ function focusableElements(container: HTMLElement) {
 export default function Users() {
   useEffect(() => { document.title = 'Users | Cornerstone Admin' }, [])
 
+  const sharedStaffLoginEnabled = isSharedStaffLoginFlagEnabled(
+    import.meta.env.VITE_STAFF_SHARED_LOGIN_ENABLED,
+  )
+
   const [activeTab, setActiveTab] = useState<Tab>('team')
   const [teamView, setTeamView] = useState<TeamView>('active')
   const [allUsers, setAllUsers] = useState<AdminUser[]>([])
@@ -39,6 +77,7 @@ export default function Users() {
   const [currentUserState, setCurrentUserState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [loading, setLoading] = useState(true)
   const [pageError, setPageError] = useState('')
+  const [pageNotice, setPageNotice] = useState('')
   const [dialogError, setDialogError] = useState('')
   const [showInviteModal, setShowInviteModal] = useState(false)
   const [terminationTarget, setTerminationTarget] = useState<AdminUser | null>(null)
@@ -139,6 +178,7 @@ export default function Users() {
     event.preventDefault()
     setInviting(true)
     setDialogError('')
+    setPageNotice('')
     const response = await api.inviteUser({
       email: inviteEmail,
       first_name: inviteFirstName,
@@ -147,11 +187,19 @@ export default function Users() {
     })
     setInviting(false)
     if (response.error) return setDialogError(response.error)
+    const invitedUser = response.data?.user
+    if (invitedUser?.awaiting_payroll_link) {
+      setPageNotice(
+        `Invited ${invitedUser.full_name || invitedUser.email} as ${invitedUser.role} (Tax User ID #${invitedUser.id}). Grant matching ${invitedUser.role} Tax staff access for Tax User ID #${invitedUser.id} in Cornerstone Payroll so they can enroll in MFA and sign in at /staff/sign-in.`
+      )
+    }
     closeInvite()
     await fetchUsers()
   }
 
   const handleRoleChange = async (user: AdminUser, role: 'admin' | 'employee') => {
+    setPageError('')
+    setPageNotice('')
     setUpdatingRoleIds(previous => new Set(previous).add(user.id))
     const response = await api.updateUserRole(user.id, role)
     setUpdatingRoleIds(previous => {
@@ -160,6 +208,15 @@ export default function Users() {
       return next
     })
     if (response.error) return setPageError(response.error)
+    const updatedUser = response.data?.user ?? user
+    if (
+      sharedStaffLoginEnabled &&
+      (updatedUser.payroll_identity_linked || updatedUser.identity_mode === 'payroll_only' || updatedUser.shared_staff_migrated)
+    ) {
+      setPageNotice(
+        `Updated ${updatedUser.full_name || updatedUser.email} to ${role} in Cornerstone Tax. Update their Cornerstone Tax staff grant role to ${role} in Cornerstone Payroll so shared sign-in stays authorized.`
+      )
+    }
     await fetchUsers()
   }
 
@@ -300,7 +357,7 @@ export default function Users() {
                       ) : <span className="text-sm capitalize text-gray-700">{user.role}</span>}
                     </td>
                     {isTeam && <td className="px-6 py-4">{user.employment_status === 'active' ? flexibleHoursSwitch(user) : <span className="text-sm text-gray-500">—</span>}</td>}
-                    <td className="px-6 py-4"><UserStatusBadge user={user} />{user.termination_effective_on && <p className="mt-1 text-xs text-gray-500">Effective {formatDate(user.termination_effective_on)}</p>}</td>
+                    <td className="px-6 py-4"><UserStatusBadge user={user} showSharedIdentity={sharedStaffLoginEnabled} />{user.termination_effective_on && <p className="mt-1 text-xs text-gray-500">Effective {formatDate(user.termination_effective_on)}</p>}</td>
                     <td className="px-6 py-4"><HistorySummary user={user} /></td>
                     <td className="px-6 py-4 text-right">{rowActions(user)}</td>
                   </tr>
@@ -311,7 +368,7 @@ export default function Users() {
           <div className="divide-y divide-secondary-dark sm:hidden">
             {users.map(user => (
               <article key={user.id} className="space-y-4 p-4">
-                <div className="flex items-start justify-between gap-3"><div><p className="font-semibold text-gray-900">{user.full_name || user.email}</p><p className="break-all text-sm text-gray-500">{user.email}</p></div><UserStatusBadge user={user} /></div>
+                <div className="flex items-start justify-between gap-3"><div><p className="font-semibold text-gray-900">{user.full_name || user.email}</p><p className="break-all text-sm text-gray-500">{user.email}</p></div><UserStatusBadge user={user} showSharedIdentity={sharedStaffLoginEnabled} /></div>
                 <HistorySummary user={user} />
                 {isTeam && user.employment_status === 'active' && flexibleHoursSwitch(user)}
                 <div className="flex items-center justify-between gap-3"><span className="text-sm capitalize text-gray-700">{user.role}</span>{rowActions(user)}</div>
@@ -332,6 +389,12 @@ export default function Users() {
         </header>
 
         {pageError && !showInviteModal && !terminationTarget && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{pageError}</div>}
+        {pageNotice && !showInviteModal && !terminationTarget && (
+          <div role="status" className="flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            <span>{pageNotice}</span>
+            <button type="button" onClick={() => setPageNotice('')} aria-label="Dismiss notice" className="min-h-11 min-w-11 inline-flex shrink-0 items-center justify-center rounded-lg px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100">Dismiss</button>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-3 sm:max-w-lg sm:grid-cols-3">
           <div className="rounded-xl border border-secondary-dark bg-white p-4"><p className="text-xs font-semibold uppercase tracking-wider text-gray-500">Active team</p><p className="mt-1 text-2xl font-bold text-primary-dark">{activeTeam.length}</p></div>
@@ -355,7 +418,17 @@ export default function Users() {
         {showInviteModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onMouseDown={event => { if (event.target === event.currentTarget) closeInvite() }}>
             <div ref={inviteModalRef} role="dialog" aria-modal="true" aria-labelledby="invite-title" onKeyDown={event => trapDialogFocus(event, closeInvite)} className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
-              <div className="flex items-start justify-between gap-4"><div><h2 id="invite-title" className="text-xl font-bold text-primary-dark">Invite team member</h2><p className="mt-1 text-sm text-gray-600">Their account becomes active after they accept the invite.</p></div><button onClick={closeInvite} aria-label="Close invite dialog" className="min-h-11 min-w-11 rounded-lg text-gray-500 hover:bg-secondary">×</button></div>
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h2 id="invite-title" className="text-xl font-bold text-primary-dark">Invite team member</h2>
+                  <p className="mt-1 text-sm text-gray-600">
+                    {sharedStaffLoginEnabled
+                      ? 'Creates a Tax staff profile for shared Cornerstone Payroll sign-in. Grant matching Tax staff access in Cornerstone Payroll so they can enroll in MFA and sign in at /staff/sign-in.'
+                      : 'Their account becomes active after they accept the invite.'}
+                  </p>
+                </div>
+                <button onClick={closeInvite} aria-label="Close invite dialog" className="min-h-11 min-w-11 rounded-lg text-gray-500 hover:bg-secondary">×</button>
+              </div>
               <form onSubmit={event => void handleInvite(event)} className="mt-6 space-y-4">
                 {dialogError && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{dialogError}</div>}
                 <div className="grid grid-cols-2 gap-3"><label className="text-sm font-medium text-gray-700">First name<input autoComplete="given-name" required value={inviteFirstName} onChange={event => setInviteFirstName(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-secondary-dark bg-secondary px-3 focus:outline-none focus:ring-2 focus:ring-primary/30" /></label><label className="text-sm font-medium text-gray-700">Last name<input autoComplete="family-name" value={inviteLastName} onChange={event => setInviteLastName(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border border-secondary-dark bg-secondary px-3 focus:outline-none focus:ring-2 focus:ring-primary/30" /></label></div>

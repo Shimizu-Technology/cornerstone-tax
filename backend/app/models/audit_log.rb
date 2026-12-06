@@ -55,6 +55,12 @@ class AuditLog < ApplicationRecord
                     else
                       "daily task ##{auditable_id}"
                     end
+                  when "User"
+                    if auditable
+                      "user #{auditable.full_name}"
+                    else
+                      "user ##{auditable_id}"
+                    end
                   else
                     "#{auditable_type.underscore.humanize.downcase} ##{auditable_id}"
                   end

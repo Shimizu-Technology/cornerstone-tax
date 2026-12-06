@@ -315,6 +315,22 @@ To prevent redirect loops for fenced staff accounts, always toggle the frontend 
 - **Rollback (disabling):**
   1. Set `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=false` on Render first so legacy Tax staff tokens are accepted again.
   2. Set `VITE_STAFF_SHARED_LOGIN_ENABLED=false` on Netlify and redeploy the frontend.
+- **Rollback & Identity Restoration for `payroll_only_*` Accounts:**
+  - Pre-existing migrated staff retain their original Cornerstone Tax `clerk_id` and resume signing in on the legacy Tax Clerk instance automatically once `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=false`.
+  - Accounts whose `clerk_id` starts with `payroll_only_` — both **first-time Tax-only staff** invited while shared login was enabled and **promoted `client -> staff` users** whose prior Tax client `clerk_id` was replaced during `transition_to_shared_staff` — have **no** legacy Cornerstone Tax Clerk identity. They will not be able to sign in while shared staff login is disabled unless an administrator restores a legacy Tax identity.
+  - **Admin recovery procedure during a prolonged rollback:**
+    1. Identify affected accounts in Rails console:
+       ```ruby
+       User.where("clerk_id LIKE 'payroll_only_%'").pluck(:id, :email, :role, :payroll_clerk_id, :payroll_grant_id)
+       ```
+    2. **To grant temporary legacy Tax staff access during rollback:**
+       - Inside an audited Rails console transaction, assign a fresh legacy pending sentinel (`clerk_id: User.generate_pending_clerk_id`) while clearing active Payroll link columns (`payroll_clerk_id`, `payroll_issuer`, `payroll_user_id`, `payroll_grant_id`, `shared_staff_login_migrated_at`) — preserving `payroll_grant_id` in `unlinked_payroll_grant_ids` and `payroll_user_id` in `last_unlinked_payroll_user_id` if revoking the Payroll grant — and write an `AuditLog` entry.
+       - Resend the invitation from **Admin → Users** (with `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=false`) so the staff member creates/binds a legacy Cornerstone Tax Clerk login by email.
+       - When re-enabling shared staff login later, first restore a `payroll_only_` sentinel inside an audited Rails console transaction (`user.update!(clerk_id: User.generate_payroll_only_clerk_id)`) and write an `AuditLog` entry recording the prior legacy `clerk_id` and operator reason. Only after the account holds a `payroll_only_` identity, issue a fresh Payroll Tax staff grant pointing to their `Tax User ID` so first-time Payroll sign-in can bind the account (issuing a fresh grant alone does not bind an account whose `clerk_id` is a legacy Tax ID).
+    3. **To restore a promoted `client -> staff` user back to client portal access during rollback:**
+       - First revoke their Cornerstone Tax staff grant in Cornerstone Payroll.
+       - Inside an audited Rails console transaction, clear all active Payroll identity columns (appending any `payroll_grant_id` to `unlinked_payroll_grant_ids` and recording `last_unlinked_payroll_user_id`), restore `client_id` to their `Client` record, set `role: "client"`, reset `clerk_id: User.generate_pending_clerk_id` (or their previously recorded legacy Tax client `clerk_id` if verified from `AuditLog`/Clerk), and write an `AuditLog` entry.
+       - Resend their client portal invitation from **Admin → Users** so they can sign in at `/portal`.
 
 ---
 

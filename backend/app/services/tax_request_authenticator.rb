@@ -193,13 +193,29 @@ class TaxRequestAuthenticator
         return failure(verification.status, verification.code, verification.error)
       end
 
+      resolved = resolve_payroll_user(verification)
+      return resolved if resolved.is_a?(AuthResult)
+
+      user = resolved
+      # resolve_payroll_user already enforces user.role == verification.tax_role.
+
+      AuthResult.new(
+        authenticated: true,
+        status: :ok,
+        user: user,
+        issuer_kind: :payroll,
+        effective_role: verification.tax_role
+      )
+    end
+
+    def resolve_payroll_user(verification)
       user = User.find_by(
         payroll_clerk_id: verification.clerk_id,
         payroll_issuer: verification.issuer
       )
 
       if user.nil?
-        return failure(:forbidden, "tax_staff_link_missing", "Your Payroll account is not linked to a Cornerstone Tax staff account.")
+        return bind_first_time_payroll_staff(verification)
       end
 
       if verification.tax_user_id.present? && user.id != verification.tax_user_id
@@ -211,23 +227,174 @@ class TaxRequestAuthenticator
         return failure(:forbidden, "tax_staff_link_mismatch", "Payroll staff identity does not match the linked Cornerstone Tax account.")
       end
 
+      if user.payroll_grant_unlinked?(verification.grant_id)
+        return failure(:forbidden, "tax_grant_revoked", PayrollStaffAuthClient::DENIAL_MESSAGES.fetch("tax_grant_revoked"))
+      end
+
       if user.terminated?
         return failure(:forbidden, "account_terminated", "This account has been terminated. Contact an administrator if you believe this is a mistake.")
       end
 
-      unless %w[admin employee].include?(user.role)
+      unless user.staff_role?
         return failure(:forbidden, "tax_staff_role_required", "Shared staff access is only permitted for staff accounts.")
       end
 
-      user.with_authorized_staff_role(verification.tax_role)
+      unless user.role == verification.tax_role
+        return failure(
+          :forbidden,
+          "tax_role_mismatch",
+          "Your Cornerstone Payroll staff grant role does not match your Cornerstone Tax role. Contact an administrator."
+        )
+      end
 
-      AuthResult.new(
-        authenticated: true,
-        status: :ok,
-        user: user,
-        issuer_kind: :payroll,
-        effective_role: verification.tax_role
-      )
+      sync_verified_payroll_grant_id(user, verification)
+    end
+
+    def sync_verified_payroll_grant_id(user, verification)
+      return user if verification.grant_id.blank? || user.payroll_grant_id == verification.grant_id
+
+      user.with_lock("FOR UPDATE") do
+        if user.terminated?
+          return failure(:forbidden, "account_terminated", "This account has been terminated. Contact an administrator if you believe this is a mistake.")
+        end
+
+        unless user.staff_role?
+          return failure(:forbidden, "tax_staff_role_required", "Shared staff access is only permitted for staff accounts.")
+        end
+
+        unless user.role == verification.tax_role
+          return failure(
+            :forbidden,
+            "tax_role_mismatch",
+            "Your Cornerstone Payroll staff grant role does not match your Cornerstone Tax role. Contact an administrator."
+          )
+        end
+
+        if user.payroll_grant_unlinked?(verification.grant_id)
+          return failure(:forbidden, "tax_grant_revoked", PayrollStaffAuthClient::DENIAL_MESSAGES.fetch("tax_grant_revoked"))
+        end
+
+        identity_matches =
+          user.payroll_clerk_id == verification.clerk_id &&
+          user.payroll_issuer == verification.issuer &&
+          (user.payroll_user_id.nil? ||
+            user.payroll_user_id.to_i == verification.payroll_user_id.to_i)
+
+        unless identity_matches
+          return failure(:forbidden, "tax_staff_link_mismatch", "Payroll staff identity does not match the linked Cornerstone Tax account.")
+        end
+
+        user.update!(payroll_grant_id: verification.grant_id) if user.payroll_grant_id != verification.grant_id
+        user
+      end
+    rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
+      failure(:forbidden, "tax_staff_link_mismatch", "Payroll staff identity does not match the linked Cornerstone Tax account.")
+    end
+
+    def bind_first_time_payroll_staff(verification)
+      if verification.tax_user_id.blank? || verification.payroll_user_id.blank?
+        return failure(:forbidden, "tax_staff_link_missing", "Your Payroll account is not linked to a Cornerstone Tax staff account.")
+      end
+
+      candidate = nil
+      User.transaction do
+        candidate = User.lock("FOR UPDATE").find_by(id: verification.tax_user_id)
+
+        if candidate.nil?
+          return failure(:forbidden, "tax_staff_link_missing", "Your Payroll account is not linked to a Cornerstone Tax staff account.")
+        end
+
+        if candidate.terminated?
+          return failure(:forbidden, "account_terminated", "This account has been terminated. Contact an administrator if you believe this is a mistake.")
+        end
+
+        unless candidate.staff_role?
+          return failure(:forbidden, "tax_staff_role_required", "Shared staff access is only permitted for staff accounts.")
+        end
+
+        unless candidate.payroll_only_clerk_id?
+          return failure(:forbidden, "tax_staff_link_missing", "Your Payroll account is not linked to a Cornerstone Tax staff account.")
+        end
+
+        if candidate.payroll_grant_unlinked?(verification.grant_id)
+          return failure(:forbidden, "tax_grant_revoked", PayrollStaffAuthClient::DENIAL_MESSAGES.fetch("tax_grant_revoked"))
+        end
+
+        if candidate.last_unlinked_payroll_user_id.present? &&
+           candidate.last_unlinked_payroll_user_id.to_i == verification.payroll_user_id.to_i &&
+           candidate.unlinked_payroll_grant_ids.empty?
+          return failure(:forbidden, "tax_grant_revoked", PayrollStaffAuthClient::DENIAL_MESSAGES.fetch("tax_grant_revoked"))
+        end
+
+        if verification.grant_id.blank?
+          if candidate.last_unlinked_payroll_user_id.present? || candidate.unlinked_payroll_grant_ids.any?
+            return failure(:forbidden, "tax_grant_revoked", PayrollStaffAuthClient::DENIAL_MESSAGES.fetch("tax_grant_revoked"))
+          end
+
+          return failure(:forbidden, "tax_grant_missing", PayrollStaffAuthClient::DENIAL_MESSAGES.fetch("tax_grant_missing"))
+        end
+
+        if candidate.has_payroll_shared_identity?
+          identity_matches =
+            candidate.payroll_clerk_id == verification.clerk_id &&
+            candidate.payroll_issuer == verification.issuer &&
+            (candidate.payroll_user_id.nil? ||
+              candidate.payroll_user_id.to_i == verification.payroll_user_id.to_i)
+
+          unless identity_matches
+            return failure(:forbidden, "tax_staff_link_mismatch", "Payroll staff identity does not match the linked Cornerstone Tax account.")
+          end
+
+          unless candidate.role == verification.tax_role
+            return failure(
+              :forbidden,
+              "tax_role_mismatch",
+              "Your Cornerstone Payroll staff grant role does not match your Cornerstone Tax role. Contact an administrator."
+            )
+          end
+
+          candidate.update!(payroll_grant_id: verification.grant_id) if candidate.payroll_grant_id != verification.grant_id
+          return candidate
+        end
+
+        unless candidate.role == verification.tax_role
+          return failure(
+            :forbidden,
+            "tax_role_mismatch",
+            "Your Cornerstone Payroll staff grant role does not match your Cornerstone Tax role. Contact an administrator."
+          )
+        end
+
+        candidate.update!(
+          payroll_clerk_id: verification.clerk_id,
+          payroll_issuer: verification.issuer,
+          payroll_user_id: verification.payroll_user_id,
+          payroll_grant_id: verification.grant_id,
+          shared_staff_login_migrated_at: Time.current
+        )
+
+        AuditLog.log(
+          auditable: candidate,
+          action: "updated",
+          user: candidate,
+          changes_made: {
+            "payroll_clerk_id" => { from: nil, to: verification.clerk_id },
+            "payroll_issuer" => { from: nil, to: verification.issuer },
+            "payroll_user_id" => { from: nil, to: verification.payroll_user_id },
+            "payroll_grant_id" => { from: nil, to: verification.grant_id },
+            "tax_role" => { from: nil, to: verification.tax_role }
+          },
+          metadata: "Bound first-time shared Payroll staff identity via verified grant"
+        )
+
+        candidate
+      end
+    rescue ActiveRecord::RecordNotUnique
+      failure(:forbidden, "tax_staff_link_mismatch", "Payroll staff identity is already linked to another Cornerstone Tax account.")
+    rescue ActiveRecord::RecordInvalid => e
+      raise unless candidate && e.record == candidate
+
+      failure(:forbidden, "tax_staff_link_mismatch", "Payroll staff identity could not be linked to this Cornerstone Tax account.")
     end
 
     def authenticate_legacy_tax(
@@ -246,7 +413,9 @@ class TaxRequestAuthenticator
       end
 
       clerk_id = decoded["sub"].to_s.strip
-      if clerk_id.blank?
+      if clerk_id.blank? ||
+         clerk_id.start_with?(User::PENDING_CLERK_ID_PREFIX) ||
+         clerk_id.start_with?(User::PAYROLL_ONLY_CLERK_ID_PREFIX)
         return failure(:unauthorized, "invalid_token", "Invalid or expired token")
       end
 
@@ -275,22 +444,16 @@ class TaxRequestAuthenticator
       if allow_email_binding && email.present?
         candidate = User.find_by("LOWER(email) = ?", email.downcase)
         if candidate
-          denial = fence_or_termination_failure(candidate)
-          return denial if denial
-
-          if eligible_for_legacy_email_binding?(candidate)
-            candidate.update(clerk_id: clerk_id)
-            if allow_profile_sync
-              sync_legacy_profile(candidate, email: email, first_name: first_name, last_name: last_name, sync_email: sync_email)
-            end
-            return legacy_success(candidate)
-          end
-
-          return failure(
-            :forbidden,
-            "email_binding_denied",
-            "This account cannot be linked by email. Please sign in with your existing account or contact an administrator."
+          bound_result = bind_legacy_email_candidate(
+            candidate: candidate,
+            clerk_id: clerk_id,
+            email: email,
+            first_name: first_name,
+            last_name: last_name,
+            allow_profile_sync: allow_profile_sync,
+            sync_email: sync_email
           )
+          return bound_result if bound_result
         end
       elsif allow_email_binding && email.blank?
         Rails.logger.warn "No email in JWT for clerk_id=#{clerk_id}. Cannot link invited user. Verify Clerk JWT template includes email claim."
@@ -310,12 +473,52 @@ class TaxRequestAuthenticator
       failure(not_found_status, "user_not_invited", not_found_message)
     end
 
+    def bind_legacy_email_candidate(candidate:, clerk_id:, email:, first_name:, last_name:, allow_profile_sync:, sync_email:)
+      candidate.with_lock(User::ROW_MUTEX) do
+        denial = fence_or_termination_failure(candidate)
+        return denial if denial
+
+        if candidate.clerk_id == clerk_id
+          if allow_profile_sync
+            sync_legacy_profile(candidate, email: email, first_name: first_name, last_name: last_name, sync_email: sync_email)
+          end
+          return legacy_success(candidate)
+        end
+
+        if eligible_for_legacy_email_binding?(candidate)
+          candidate.update!(clerk_id: clerk_id)
+          if allow_profile_sync
+            sync_legacy_profile(candidate, email: email, first_name: first_name, last_name: last_name, sync_email: sync_email)
+          end
+          return legacy_success(candidate)
+        end
+
+        failure(
+          :forbidden,
+          "email_binding_denied",
+          "This account cannot be linked by email. Please sign in with your existing account or contact an administrator."
+        )
+      end
+    rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
+      failure(
+        :forbidden,
+        "email_binding_denied",
+        "This account cannot be linked by email. Please sign in with your existing account or contact an administrator."
+      )
+    end
+
     def fence_or_termination_failure(user)
-      if user.shared_staff_migrated? && shared_staff_login_enabled?
+      if (user.shared_staff_migrated? || user.payroll_only_clerk_id?) && shared_staff_login_enabled?
+        message =
+          if user.shared_staff_migrated?
+            "Your staff account has migrated to shared Cornerstone Payroll sign-in. Please sign in at /staff."
+          else
+            "Your staff account uses shared Cornerstone Payroll sign-in. Please sign in at /staff."
+          end
         return failure(
           :forbidden,
           "legacy_staff_auth_fenced",
-          "Your staff account has migrated to shared Cornerstone Payroll sign-in. Please sign in at /staff."
+          message
         )
       end
 
@@ -331,11 +534,11 @@ class TaxRequestAuthenticator
     end
 
     def eligible_for_legacy_email_binding?(candidate)
-      return false unless candidate.clerk_id.to_s.start_with?("pending_")
+      return false unless candidate.clerk_id.to_s.start_with?(User::PENDING_CLERK_ID_PREFIX)
       return true if candidate.role == "client"
       return false if shared_staff_login_enabled?
 
-      %w[admin employee].include?(candidate.role) &&
+      candidate.staff_role? &&
         !candidate.payroll_identity_linked? &&
         !candidate.shared_staff_migrated?
     end

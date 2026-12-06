@@ -55,6 +55,8 @@ describe('ClerkProtectedContent', () => {
     ['mfa_required', 'Multi-factor verification required'],
     ['legacy_staff_auth_fenced', 'Staff sign-in has moved'],
     ['tax_grant_revoked', 'Tax staff access unavailable'],
+    ['tax_role_mismatch', 'Tax role mismatch'],
+    ['tax_staff_role_required', 'Tax staff access unavailable'],
   ])('surfaces actionable UI for denial code %s', (code, expectedHeading) => {
     authMocks.authErrorCode = code
 

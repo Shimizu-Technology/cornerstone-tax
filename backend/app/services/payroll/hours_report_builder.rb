@@ -92,9 +92,9 @@ module Payroll
 
       case params[:status].to_s
       when "active"
-        scope = scope.active_employment.where.not("clerk_id LIKE 'pending_%'")
+        scope = scope.active_employment.activated_identity
       when "pending"
-        scope = scope.active_employment.where("clerk_id LIKE 'pending_%'")
+        scope = scope.active_employment.pending_identity
       when "terminated"
         scope = scope.terminated
       end
@@ -696,7 +696,7 @@ module Payroll
 
     def user_status(user)
       return "terminated" if user.terminated?
-      return "pending" if user.clerk_id.blank? || user.clerk_id.start_with?("pending_")
+      return "pending" if user.pending_invite?
 
       "active"
     end

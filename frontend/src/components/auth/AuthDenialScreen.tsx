@@ -37,10 +37,19 @@ function getDenialGuidance(code: string | null, message: string | null): DenialG
           'Your staff account now uses the shared Cornerstone Payroll staff entrance. Sign out of the legacy Tax session and sign in through the dedicated staff entrance.',
         showStaffSignInLink: true,
       }
+    case 'tax_role_mismatch':
+      return {
+        title: 'Tax role mismatch',
+        description:
+          message ||
+          'Your Cornerstone Payroll staff grant role does not match your Cornerstone Tax role. Contact an administrator to align both roles, then try again.',
+        showRetry: true,
+      }
     case 'tax_grant_revoked':
     case 'tax_grant_missing':
     case 'tax_staff_link_missing':
     case 'tax_staff_link_mismatch':
+    case 'tax_staff_role_required':
       return {
         title: 'Tax staff access unavailable',
         description:
