@@ -375,4 +375,62 @@ describe('Staff bookmarks, safe return_to, legacy fence, and rollback behavior',
       expect(screen.getByText('Client Portal Returns')).toBeInTheDocument()
     })
   })
+
+  describe('split staff/client origins', () => {
+    const staffOrigin = 'https://tax.shimizu-technology.com'
+    const clientOrigin = 'https://cornerstone-accounting.tax'
+
+    it('links "Client Portal" and "Return to Home" back to the client origin on the staff origin', () => {
+      vi.stubEnv('VITE_STAFF_SHARED_LOGIN_ORIGIN', window.location.origin)
+      vi.stubEnv('VITE_TAX_CLIENT_ORIGIN', clientOrigin)
+
+      renderStaffRoutes('/staff/sign-in')
+
+      expect(screen.getByRole('link', { name: 'Client Portal' })).toHaveAttribute(
+        'href',
+        `${clientOrigin}/portal`,
+      )
+    })
+
+    it('links "Return to Home" back to the client origin when staff sign-in is not configured', () => {
+      vi.stubEnv('VITE_STAFF_SHARED_LOGIN_ORIGIN', window.location.origin)
+      vi.stubEnv('VITE_TAX_CLIENT_ORIGIN', clientOrigin)
+      authMocks.isClerkEnabled = false
+
+      renderStaffRoutes('/staff/sign-in')
+
+      expect(screen.getByRole('link', { name: 'Return to Home' })).toHaveAttribute('href', `${clientOrigin}/`)
+    })
+
+    it('keeps the "Client Portal" link relative when the split origins are unset', () => {
+      renderStaffRoutes('/staff/sign-in')
+
+      expect(screen.getByRole('link', { name: 'Client Portal' })).toHaveAttribute('href', '/portal')
+    })
+
+    it('keeps the "Client Portal" link relative when the staff origin equals the client origin', () => {
+      vi.stubEnv('VITE_STAFF_SHARED_LOGIN_ORIGIN', window.location.origin)
+      vi.stubEnv('VITE_TAX_CLIENT_ORIGIN', window.location.origin)
+
+      renderStaffRoutes('/staff/sign-in')
+
+      expect(screen.getByRole('link', { name: 'Client Portal' })).toHaveAttribute('href', '/portal')
+    })
+
+    it('does not change the rollback fallback: flag off still sends /staff/sign-in to /admin in-app', () => {
+      vi.stubEnv('VITE_STAFF_SHARED_LOGIN_ENABLED', 'false')
+      vi.stubEnv('VITE_STAFF_SHARED_LOGIN_ORIGIN', staffOrigin)
+      vi.stubEnv('VITE_TAX_CLIENT_ORIGIN', clientOrigin)
+      authMocks.authEntrance = 'legacy'
+      authMocks.isSignedIn = true
+      authMocks.isStaff = true
+      authMocks.userRole = 'employee'
+
+      renderStaffRoutes('/staff/sign-in?return_to=%2Fadmin%2Ftime')
+
+      expect(screen.getByText('Admin Time Tracking')).toBeInTheDocument()
+      expect(screen.getByTestId('location-full')).toHaveTextContent('/admin/time')
+    })
+  })
 })
+

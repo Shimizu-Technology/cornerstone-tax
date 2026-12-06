@@ -113,7 +113,7 @@ class NotificationService
 
     def send_document_upload_email(notification:, client:, tax_return:, document:, admin_email:)
       from_email = ENV.fetch("MAILER_FROM_EMAIL", "noreply@example.com")
-      admin_url = "#{ENV.fetch('FRONTEND_URL', 'http://localhost:5173')}/admin/returns/#{tax_return.id}"
+      admin_url = "#{TaxStaffOrigin.staff_frontend_url}/admin/returns/#{tax_return.id}"
 
       Resend::Emails.send({
         from: from_email,

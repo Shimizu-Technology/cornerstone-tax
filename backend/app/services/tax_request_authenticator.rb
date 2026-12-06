@@ -86,16 +86,14 @@ class TaxRequestAuthenticator
       end
     end
 
+    # Delegated so the CORS allow-list and this authenticator normalize
+    # PAYROLL_STAFF_ALLOWED_ORIGINS identically.
     def shared_staff_login_enabled?
-      ENV["PAYROLL_SHARED_STAFF_LOGIN_ENABLED"] == "true"
+      TaxStaffOrigin.shared_staff_login_enabled?
     end
 
     def allowed_payroll_origins
-      ENV["PAYROLL_STAFF_ALLOWED_ORIGINS"]
-        .to_s
-        .split(",")
-        .filter_map { |raw| IssuerUrl.normalize_origin(raw) }
-        .uniq
+      TaxStaffOrigin.staff_allowed_origins
     end
 
     private
