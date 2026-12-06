@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
+require "ipaddr"
 require "net/http"
+require "openssl"
 require "uri"
 
 # Where Notice Response sends an employer payroll notice (941, W-1, SSA, W-2):
@@ -11,8 +13,12 @@ require "uri"
 # practice notice records and tasks never depend on Payroll being up.
 class PayrollNoticeDestination
   PATH = "/app/agency-notices"
-  OPEN_TIMEOUT_SECONDS = 2
-  READ_TIMEOUT_SECONDS = 2
+  OPEN_TIMEOUT_SECONDS = 1
+  READ_TIMEOUT_SECONDS = 1
+  WRITE_TIMEOUT_SECONDS = 1
+  # Each phase has its own timeout, so also cap the whole probe: a slow answer
+  # that took longer than this isn't cached as reachable.
+  TOTAL_TIMEOUT_SECONDS = 2.0
   REACHABLE_TTL = 5.minutes
   UNREACHABLE_TTL = 1.minute
 
@@ -35,20 +41,36 @@ class PayrollNoticeDestination
     end
 
     def destination_url
-      base = ENV["PAYROLL_APP_URL"].to_s.strip.sub(%r{/+\z}, "")
+      base = ENV["PAYROLL_APP_URL"].to_s.strip
       return nil if base.blank?
 
-      uri = URI.parse("#{base}#{PATH}")
-      host = uri.host&.downcase
-      return nil if host.blank? || uri.userinfo.present? || uri.query.present? || uri.fragment.present?
+      base_uri = URI.parse(base)
+      host = base_uri.host&.downcase
+      return nil if host.blank? || base_uri.userinfo.present? || base_uri.query.present? || base_uri.fragment.present?
+      return nil unless base_uri.path.blank? || base_uri.path == "/"
 
-      secure = uri.scheme&.downcase == "https"
-      local_dev = uri.scheme&.downcase == "http" && Rails.env.development? && %w[localhost 127.0.0.1].include?(host)
-      return nil unless secure || local_dev
+      scheme = base_uri.scheme&.downcase
+      local_dev = scheme == "http" && Rails.env.development? && %w[localhost 127.0.0.1].include?(host)
+      return nil unless scheme == "https" || local_dev
+      return nil unless Rails.env.development? || public_host?(host)
 
-      uri.to_s
+      origin = base_uri.dup
+      origin.path = PATH
+      origin.to_s
     rescue URI::InvalidURIError
       nil
+    end
+
+    # Outside development the probe runs from our server, so refuse anything
+    # that points back at it or at a private network.
+    def public_host?(host)
+      bare = host.delete_prefix("[").delete_suffix("]")
+      return false if bare == "localhost" || bare.end_with?(".localhost")
+
+      ip = IPAddr.new(bare)
+      !(ip.loopback? || ip.link_local? || ip.private? || ip.to_i.zero?)
+    rescue IPAddr::InvalidAddressError
+      true
     end
 
     def reachable?(url)
@@ -61,17 +83,28 @@ class PayrollNoticeDestination
       end
     end
 
-    # The page sits behind sign-in, so any answer below 400 (the app shell or a
+    # The page sits behind sign-in, so any 2xx or 3xx answer (the app shell or a
     # redirect to sign-in) means the destination is up. Redirects aren't followed.
     def probe(url)
       uri = URI.parse(url)
       http = Net::HTTP.new(uri.host, uri.port)
-      http.use_ssl = uri.scheme == "https"
+      secure = uri.scheme == "https"
+      http.use_ssl = secure
+      http.verify_mode = OpenSSL::SSL::VERIFY_PEER if secure
       http.open_timeout = OPEN_TIMEOUT_SECONDS
       http.read_timeout = READ_TIMEOUT_SECONDS
+      http.write_timeout = WRITE_TIMEOUT_SECONDS
+      http.max_retries = 0
 
+      started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       response = http.request(Net::HTTP::Get.new(uri.request_uri, "Accept" => "text/html"))
-      response.code.to_i < 400
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at
+      if elapsed > TOTAL_TIMEOUT_SECONDS
+        Rails.logger.warn("PayrollNoticeDestination probe too slow")
+        return false
+      end
+
+      (200..399).cover?(response.code.to_i)
     rescue Net::OpenTimeout, Net::ReadTimeout, Timeout::Error, SocketError, SystemCallError,
            Net::HTTPBadResponse, OpenSSL::SSL::SSLError, EOFError, IOError => e
       Rails.logger.warn("PayrollNoticeDestination probe failed: #{e.class}")

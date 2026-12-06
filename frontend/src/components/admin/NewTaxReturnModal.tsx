@@ -201,7 +201,7 @@ export default function NewTaxReturnModal({ isOpen, onClose, defaultClient, onCr
       const payload: Record<string, unknown> = {
         tax_year: Number(form.tax_year),
         return_type: form.return_type,
-        form_type: form.form_type.trim() || '1040',
+        form_type: form.form_type.trim() || (form.return_type === 'notice' ? 'Notice' : '1040'),
         jurisdiction: 'both',
         workflow_stage_id: form.workflow_stage_id ? Number(form.workflow_stage_id) : undefined,
         assigned_to_id: form.assigned_to_id ? Number(form.assigned_to_id) : undefined,
@@ -408,13 +408,18 @@ export default function NewTaxReturnModal({ isOpen, onClose, defaultClient, onCr
               </div>
               <div>
                 <label className="mb-1 block text-sm font-medium text-gray-700">Return Type</label>
-                <select value={form.return_type} onChange={e => setForm({ ...form, return_type: e.target.value })} className="w-full rounded-xl border border-secondary-dark px-3 py-2">
+                <select value={form.return_type} onChange={e => setForm(prev => {
+                  const return_type = e.target.value
+                  // Drop the untouched 1040/1120S default so a notice starts with its own placeholder.
+                  const form_type = return_type === 'notice' && (prev.form_type === '1040' || prev.form_type === '1120S') ? '' : prev.form_type
+                  return { ...prev, return_type, form_type }
+                })} className="w-full rounded-xl border border-secondary-dark px-3 py-2">
                   {RETURN_TYPES.map(type => <option key={type.value} value={type.value}>{type.label}</option>)}
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium text-gray-700">Form</label>
-                <input value={form.form_type} onChange={e => setForm({ ...form, form_type: e.target.value })} placeholder="1040, 1120S, 1065..." className="w-full rounded-xl border border-secondary-dark px-3 py-2" />
+                <label className="mb-1 block text-sm font-medium text-gray-700">{form.return_type === 'notice' ? 'Form / Notice' : 'Form'}</label>
+                <input value={form.form_type} onChange={e => setForm({ ...form, form_type: e.target.value })} placeholder={form.return_type === 'notice' ? 'e.g. CP2000 · #12345, GRT Notice' : '1040, 1120S, 1065...'} className="w-full rounded-xl border border-secondary-dark px-3 py-2" />
               </div>
               {form.return_type === 'notice' && (
                 <div className="md:col-span-2">
