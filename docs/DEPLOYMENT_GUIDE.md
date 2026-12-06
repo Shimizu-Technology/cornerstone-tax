@@ -199,6 +199,12 @@ Click **Advanced** → **Add Environment Variable**:
 | `SECRET_KEY_BASE` | Generate with `rails secret` | Or use master.key |
 | `FRONTEND_URL` | `https://yourapp.netlify.app` | For CORS |
 | `CLERK_JWKS_URL` | `https://.../.well-known/jwks.json` | If using Clerk |
+| `CLERK_ISSUER` | `https://your-app.clerk.accounts.dev` | Required if `CLERK_JWKS_URL` uses a custom path or query string that cannot derive the Tax token issuer |
+| `PAYROLL_SHARED_STAFF_LOGIN_ENABLED` | `false` (enable after frontend) | Feature flag for Payroll shared staff entrance. See [Shared Staff Entrance Rollout Order](#57-shared-staff-entrance-rollout-order). |
+| `PAYROLL_API_BASE_URL` | `https://your-payroll-api.example.com` | HTTPS base URL of the Cornerstone Payroll API |
+| `PAYROLL_CLERK_ISSUER` | `https://your-payroll-app.clerk.accounts.dev` | Distinct Payroll Clerk issuer URL (must differ from `CLERK_ISSUER`) |
+| `PAYROLL_STAFF_ALLOWED_ORIGINS` | `https://your-tax-frontend.example.com` | Comma-separated allowed Tax frontend origins for shared staff access |
+| `TAX_STAFF_AUTH_SHARED_SECRET` | 32+ byte secret | Shared secret sent in `X-Shared-Secret` to Payroll staff verification endpoint |
 | `RESEND_API_KEY` | `re_...` | If using Resend |
 | `MAILER_FROM_EMAIL` | `noreply@yourdomain.com` | If using Resend |
 | `AWS_ACCESS_KEY_ID` | `AKIA...` | If using S3 |
@@ -271,6 +277,8 @@ Go to **Site settings** → **Environment variables**:
 |----------|-------|-------|
 | `VITE_API_URL` | `https://myapp-api.onrender.com` | Your Render URL |
 | `VITE_CLERK_PUBLISHABLE_KEY` | `pk_live_...` | **Required.** Production staff and client routes fail closed without it. |
+| `VITE_STAFF_SHARED_LOGIN_ENABLED` | `false` (enable before backend) | Feature flag for Payroll shared staff entrance on `/staff` and `/admin`. |
+| `VITE_PAYROLL_CLERK_PUBLISHABLE_KEY` | `pk_live_...` | Required when `VITE_STAFF_SHARED_LOGIN_ENABLED=true`. |
 | `VITE_PUBLIC_POSTHOG_KEY` | `phc_...` | If using PostHog |
 | `VITE_PUBLIC_POSTHOG_HOST` | `https://us.i.posthog.com` | If using PostHog |
 
@@ -290,6 +298,23 @@ Click **Deploy site**. Netlify will:
 4. Check browser console for API errors
 5. Verify Clerk sign-in and role enforcement on both `/admin` and `/portal`
 6. As a negative check in a non-production preview, build once without `VITE_CLERK_PUBLISHABLE_KEY`: public routes must remain available and protected routes must show the configuration error without rendering protected content
+
+### 5.7 Shared Staff Entrance Rollout Order
+
+To prevent redirect loops for fenced staff accounts, always toggle the frontend and backend shared-login flags in the following order:
+
+- **Rollout (enabling):**
+  1. Ensure `VITE_PAYROLL_CLERK_PUBLISHABLE_KEY` and all backend `PAYROLL_*` / `TAX_STAFF_AUTH_SHARED_SECRET` variables are configured, and confirm `CLERK_ISSUER` resolves (explicitly set or derivable from `CLERK_JWKS_URL`).
+  2. Complete the **Payroll side** prerequisites before enabling the frontend flag:
+     - `TAX_STAFF_ALLOWED_ORIGINS` on Payroll includes the Tax frontend origin.
+     - Matching `TAX_STAFF_AUTH_SHARED_SECRET` is set on both Payroll and Tax.
+     - Organization `tax_staff_shared_login_enabled` is enabled via the audited Payroll settings endpoint.
+     - An active `TaxStaffAccessGrant` exists for each authorized staff user.
+  3. Set `VITE_STAFF_SHARED_LOGIN_ENABLED=true` on Netlify and finish deploying the frontend **before** enabling the backend flag.
+  4. Set `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=true` on Render and deploy the backend.
+- **Rollback (disabling):**
+  1. Set `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=false` on Render first so legacy Tax staff tokens are accepted again.
+  2. Set `VITE_STAFF_SHARED_LOGIN_ENABLED=false` on Netlify and redeploy the frontend.
 
 ---
 

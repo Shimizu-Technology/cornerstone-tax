@@ -7,6 +7,27 @@ class ClerkAuth
   JWKS_CACHE_TTL = 1.hour
 
   class << self
+    # Normalized Tax Clerk issuer URL from CLERK_ISSUER (or derived from CLERK_JWKS_URL).
+    # Set CLERK_ISSUER explicitly whenever CLERK_JWKS_URL uses a custom path or query string
+    # that cannot derive the Tax token issuer.
+    def configured_issuer
+      explicit = IssuerUrl.normalize_issuer(ENV["CLERK_ISSUER"])
+      return explicit if explicit.present?
+
+      jwks = ENV["CLERK_JWKS_URL"].to_s.strip
+      return nil if jwks.blank?
+
+      if jwks.end_with?("/.well-known/jwks.json")
+        derived = IssuerUrl.normalize_issuer(jwks.delete_suffix("/.well-known/jwks.json"))
+        return derived if derived.present?
+      end
+
+      Rails.logger.warn(
+        "CLERK_JWKS_URL is configured but Tax Clerk issuer could not be derived; set CLERK_ISSUER explicitly"
+      )
+      nil
+    end
+
     # Verify a Clerk JWT token
     # @param token [String] The JWT token from the Authorization header
     # @return [Hash, nil] The decoded token payload, or nil if invalid
@@ -21,10 +42,18 @@ class ClerkAuth
       jwks = fetch_jwks
       return nil if jwks.nil?
 
-      decoded = JWT.decode(token, nil, true, {
-        algorithms: ["RS256"],
+      decode_options = {
+        algorithms: [ "RS256" ],
         jwks: jwks
-      })
+      }
+
+      issuer = configured_issuer
+      if issuer.present?
+        decode_options[:verify_iss] = true
+        decode_options[:iss] = [ issuer, "#{issuer}/" ]
+      end
+
+      decoded = JWT.decode(token, nil, true, decode_options)
 
       decoded.first
     rescue JWT::DecodeError => e
@@ -109,7 +138,7 @@ class ClerkAuth
       # For testing: test_token_<user_id> returns that user's info
       user_id = token.gsub("test_token_", "")
       user = User.find_by(id: user_id)
-      
+
       if user
         {
           "sub" => user.clerk_id || "test_clerk_#{user.id}",

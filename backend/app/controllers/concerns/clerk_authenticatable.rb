@@ -1,157 +1,94 @@
 # frozen_string_literal: true
 
-# Concern for Clerk JWT authentication
-# Include in controllers that require authentication
+# Concern for Clerk JWT and Payroll shared staff request authentication.
+# Delegates all issuer dispatch and verification to TaxRequestAuthenticator.
 module ClerkAuthenticatable
   extend ActiveSupport::Concern
 
   private
 
   def authenticate_user!
-    header = request.headers["Authorization"]
+    result = TaxRequestAuthenticator.authenticate(request: request)
+    @current_auth_result = result
 
-    unless header.present?
-      render_unauthorized("Missing authorization header")
+    unless result.authenticated?
+      render_auth_failure(result)
       return
     end
 
-    token = header.split(" ").last
-    decoded = ClerkAuth.verify(token)
-
-    unless decoded
-      render_unauthorized("Invalid or expired token")
-      return
-    end
-
-    clerk_id = decoded["sub"]
-    email = decoded["email"] || decoded["primary_email_address"]
-    first_name = decoded["first_name"]
-    last_name = decoded["last_name"]
-
-    @current_user = find_or_create_user(
-      clerk_id: clerk_id,
-      email: email,
-      first_name: first_name,
-      last_name: last_name
-    )
-
-    unless @current_user
-      render_unauthorized("Unable to authenticate user")
-      return
-    end
-
-    if @current_user.terminated?
-      render_forbidden("This account has been terminated. Contact an administrator if you believe this is a mistake.")
-    end
+    @current_user = result.user
   end
 
   def authenticate_user_optional
-    header = request.headers["Authorization"]
-    return unless header.present?
+    return unless request.headers["Authorization"].present?
 
-    token = header.split(" ").last
-    decoded = ClerkAuth.verify(token)
-    return unless decoded
+    result = TaxRequestAuthenticator.authenticate(
+      request: request,
+      allow_email_binding: false,
+      allow_auto_create: false,
+      allow_profile_sync: false
+    )
 
-    clerk_id = decoded["sub"]
-    @current_user = User.active_employment.find_by(clerk_id: clerk_id)
+    return unless result.authenticated?
+
+    @current_auth_result = result
+    @current_user = result.user
   end
 
   def current_user
     @current_user
   end
 
+  def current_auth_result
+    @current_auth_result
+  end
+
   def require_admin!
-    authenticate_user! unless @current_user
+    authenticate_user! unless @current_auth_result&.authenticated?
     return if performed?
 
-    unless @current_user&.admin?
-      render_forbidden("Admin access required")
+    unless @current_auth_result&.admin?
+      render_forbidden("Admin access required", code: "admin_required")
     end
   end
 
   def require_staff!
-    authenticate_user! unless @current_user
+    authenticate_user! unless @current_auth_result&.authenticated?
     return if performed?
 
-    unless @current_user&.staff?
-      render_forbidden("Staff access required")
+    unless @current_auth_result&.staff?
+      render_forbidden("Staff access required", code: "staff_required")
     end
   end
 
   def require_client!
-    authenticate_user! unless @current_user
+    authenticate_user! unless @current_auth_result&.authenticated?
     return if performed?
 
-    unless @current_user&.client?
-      render_forbidden("Client access required")
+    if @current_auth_result&.payroll?
+      render_forbidden("Client portal requires a Cornerstone Tax client account", code: "client_issuer_required")
+      return
+    end
+
+    unless @current_auth_result&.client?
+      render_forbidden("Client access required", code: "client_required")
       return
     end
 
     unless @current_user&.client_id.present?
-      render_forbidden("No client profile linked to this account")
-      return
+      render_forbidden("No client profile linked to this account", code: "client_profile_missing")
     end
   end
 
-  def find_or_create_user(clerk_id:, email:, first_name:, last_name:)
-    return nil if clerk_id.blank?
-
-    # First try to find by clerk_id - this is the primary key from Clerk
-    user = User.find_by(clerk_id: clerk_id)
-    
-    if user
-      return user if user.terminated?
-
-      # Only update if we have new info and it's different
-      updates = {}
-      if email.present? && user.email.to_s.include?("@placeholder.local") && email.downcase != user.email.to_s.downcase
-        updates[:email] = email
-      end
-      updates[:first_name] = first_name if first_name.present? && first_name != user.first_name
-      updates[:last_name] = last_name if last_name.present? && last_name != user.last_name
-      
-      user.update(updates) if updates.any?
-      return user
-    end
-
-    # Try to find by email (for invited users who haven't signed in yet)
-    if email.present?
-      user = User.find_by("LOWER(email) = ?", email.downcase)
-
-      if user
-        return user if user.terminated?
-
-        user.update(clerk_id: clerk_id)
-        return user
-      end
-    else
-      Rails.logger.warn "No email in JWT for clerk_id=#{clerk_id}. Cannot link invited user. Verify Clerk JWT template includes email claim."
-    end
-
-    # INVITE-ONLY: If user not found by clerk_id or email, they haven't been invited
-    # Only exception: if there are NO users yet, create the first admin
-    if User.count.zero?
-      user_email = email.presence || "#{clerk_id}@placeholder.local"
-      new_user = User.create(
-        clerk_id: clerk_id,
-        email: user_email,
-        first_name: first_name,
-        last_name: last_name,
-        role: "admin"
-      )
-      return new_user if new_user.persisted?
-    end
-
-    # User not invited - return nil (will trigger access denied)
-    nil
+  def render_auth_failure(result)
+    payload = { error: result.error }
+    payload[:code] = result.code if result.code.present?
+    render json: payload, status: result.status
   end
 
-  def render_unauthorized(message = "Unauthorized")
-    render json: { error: message }, status: :unauthorized
-  end
-
-  def render_forbidden(message = "Forbidden")
-    render json: { error: message }, status: :forbidden
+  def render_forbidden(message = "Forbidden", code: nil)
+    payload = { error: message }
+    payload[:code] = code if code.present?
+    render json: payload, status: :forbidden
   end
 end

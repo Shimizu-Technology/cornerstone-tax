@@ -5,29 +5,42 @@ import { ClerkProvider } from '@clerk/clerk-react'
 import './index.css'
 import App from './App.tsx'
 import { AuthProvider } from './contexts/AuthContext'
-import { isClerkConfigured } from './lib/authConfiguration'
+import { resolveClerkRuntimeConfig } from './lib/authConfiguration'
 import { PostHogProvider } from './providers/PostHogProvider'
 
-const PUBLISHABLE_KEY = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY
-const isClerkEnabled = isClerkConfigured(PUBLISHABLE_KEY)
+const clerkRuntime = resolveClerkRuntimeConfig({
+  pathname: window.location.pathname,
+  taxPublishableKey: import.meta.env.VITE_CLERK_PUBLISHABLE_KEY,
+  payrollPublishableKey: import.meta.env.VITE_PAYROLL_CLERK_PUBLISHABLE_KEY,
+  sharedStaffLoginFlag: import.meta.env.VITE_STAFF_SHARED_LOGIN_ENABLED,
+})
 
-if (!isClerkEnabled && import.meta.env.PROD) {
+if (!clerkRuntime.isClerkEnabled && import.meta.env.PROD) {
   console.error(
-    'VITE_CLERK_PUBLISHABLE_KEY is not set. Staff and client routes are unavailable until Clerk is configured.',
+    clerkRuntime.authEntrance === 'payroll_staff'
+      ? 'VITE_PAYROLL_CLERK_PUBLISHABLE_KEY is not set. Shared staff routes are unavailable until Payroll Clerk is configured.'
+      : 'VITE_CLERK_PUBLISHABLE_KEY is not set. Staff and client routes are unavailable until Clerk is configured.',
   )
 }
 
-if (!isClerkEnabled && import.meta.env.DEV) {
-  console.warn('Clerk not configured - development auth bypass is active. Add VITE_CLERK_PUBLISHABLE_KEY to .env.local')
+if (!clerkRuntime.isClerkEnabled && import.meta.env.DEV) {
+  console.warn(
+    clerkRuntime.authEntrance === 'payroll_staff'
+      ? 'Payroll Clerk not configured for shared staff entrance. Add VITE_PAYROLL_CLERK_PUBLISHABLE_KEY to .env.local'
+      : 'Clerk not configured - development auth bypass is active. Add VITE_CLERK_PUBLISHABLE_KEY to .env.local',
+  )
 }
 
 function Root() {
-  // If Clerk is enabled, wrap with ClerkProvider
-  if (isClerkEnabled) {
+  if (clerkRuntime.isClerkEnabled && clerkRuntime.publishableKey) {
     return (
       <PostHogProvider>
-        <ClerkProvider publishableKey={PUBLISHABLE_KEY} afterSignOutUrl="/">
-          <AuthProvider isClerkEnabled={true}>
+        <ClerkProvider
+          publishableKey={clerkRuntime.publishableKey}
+          afterSignOutUrl={clerkRuntime.afterSignOutUrl}
+          signInUrl={clerkRuntime.signInUrl}
+        >
+          <AuthProvider isClerkEnabled={true} authEntrance={clerkRuntime.authEntrance}>
             <App />
           </AuthProvider>
         </ClerkProvider>
@@ -35,10 +48,9 @@ function Root() {
     )
   }
 
-  // Otherwise, just render the app without Clerk
   return (
     <PostHogProvider>
-      <AuthProvider isClerkEnabled={false}>
+      <AuthProvider isClerkEnabled={false} authEntrance={clerkRuntime.authEntrance}>
         <App />
       </AuthProvider>
     </PostHogProvider>

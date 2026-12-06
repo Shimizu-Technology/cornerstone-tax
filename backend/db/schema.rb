@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_21_050000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -608,8 +608,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_21_050000) do
     t.string "first_name"
     t.boolean "flexible_hours", default: false, null: false
     t.string "last_name"
+    t.string "payroll_clerk_id"
+    t.string "payroll_issuer"
+    t.bigint "payroll_user_id"
     t.string "phone"
     t.string "role", default: "client"
+    t.datetime "shared_staff_login_migrated_at"
     t.datetime "terminated_at"
     t.bigint "terminated_by_id"
     t.date "termination_effective_on"
@@ -619,9 +623,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_21_050000) do
     t.index ["client_id"], name: "index_users_on_client_id_unique", unique: true, where: "(client_id IS NOT NULL)"
     t.index ["email"], name: "index_users_on_email"
     t.index ["employment_status"], name: "index_users_on_employment_status"
+    t.index ["payroll_clerk_id"], name: "index_users_on_payroll_clerk_id_unique", unique: true, where: "(payroll_clerk_id IS NOT NULL)"
+    t.index ["payroll_user_id"], name: "index_users_on_payroll_user_id_unique", unique: true, where: "(payroll_user_id IS NOT NULL)"
     t.index ["role"], name: "index_users_on_role"
     t.index ["terminated_by_id"], name: "index_users_on_terminated_by_id"
+    t.check_constraint "(payroll_clerk_id IS NULL) = (payroll_issuer IS NULL)", name: "check_users_payroll_identity_pair"
     t.check_constraint "employment_status::text = ANY (ARRAY['active'::character varying, 'terminated'::character varying]::text[])", name: "check_valid_employment_status"
+    t.check_constraint "payroll_clerk_id IS NULL AND payroll_issuer IS NULL AND payroll_user_id IS NULL AND shared_staff_login_migrated_at IS NULL OR role IS NOT NULL AND (role::text = ANY (ARRAY['admin'::character varying, 'employee'::character varying]::text[]))", name: "check_users_payroll_identity_staff_only"
     t.check_constraint "role::text = ANY (ARRAY['admin'::character varying::text, 'employee'::character varying::text, 'client'::character varying::text])", name: "check_valid_role"
   end
 

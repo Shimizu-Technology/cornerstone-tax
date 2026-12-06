@@ -9,6 +9,7 @@ import {
   UserButton,
 } from '@clerk/clerk-react'
 import { api } from '../../lib/api'
+import EntranceAwareLink from '../auth/EntranceAwareLink'
 
 interface NavItem {
   name: string
@@ -236,15 +237,22 @@ function DesktopNavLink({
   )
 }
 
-function DesktopBackLink({ collapsed }: { collapsed: boolean }) {
+function DesktopBackLink({
+  collapsed,
+  reloadOnExit,
+}: {
+  collapsed: boolean
+  reloadOnExit: boolean
+}) {
   const anchorRef = useRef<HTMLAnchorElement | null>(null)
   const [tooltipVisible, setTooltipVisible] = useState(false)
 
   return (
     <>
-      <Link
+      <EntranceAwareLink
         ref={anchorRef}
         to="/"
+        fullReload={reloadOnExit}
         aria-label={collapsed ? 'Back to Website' : undefined}
         onMouseEnter={() => setTooltipVisible(true)}
         onMouseLeave={() => setTooltipVisible(false)}
@@ -265,7 +273,7 @@ function DesktopBackLink({ collapsed }: { collapsed: boolean }) {
         >
           Back to Website
         </span>
-      </Link>
+      </EntranceAwareLink>
       {collapsed && <FloatingTooltip anchorRef={anchorRef} label="Back to Website" visible={tooltipVisible} />}
     </>
   )
@@ -318,7 +326,8 @@ export default function AdminLayout() {
   const [isAdmin, setIsAdmin] = useState(false)
   const [isLoadingUser, setIsLoadingUser] = useState(true)
   const location = useLocation()
-  const { isClerkEnabled } = useAuthContext()
+  const { isClerkEnabled, authEntrance } = useAuthContext()
+  const reloadOnExitToPublic = authEntrance === 'payroll_staff'
 
   // Fetch current user to check admin status
   useEffect(() => {
@@ -382,13 +391,13 @@ export default function AdminLayout() {
         }`}
       >
         <div className="flex items-center justify-between h-16 px-4 border-b border-secondary-dark">
-          <Link to="/" className="flex items-center">
-            <img 
-              src="/logo.jpeg" 
-              alt="Cornerstone" 
+          <EntranceAwareLink to="/" fullReload={reloadOnExitToPublic} className="flex items-center">
+            <img
+              src="/logo.jpeg"
+              alt="Cornerstone"
               className="h-16 w-auto object-contain"
             />
-          </Link>
+          </EntranceAwareLink>
           <button
             onClick={() => setSidebarOpen(false)}
             className="text-gray-500 hover:text-primary p-2 rounded-lg hover:bg-secondary transition-colors"
@@ -419,15 +428,16 @@ export default function AdminLayout() {
           )}
         </nav>
         <div className="absolute bottom-0 left-0 right-0 p-4 border-t border-secondary-dark">
-          <Link
+          <EntranceAwareLink
             to="/"
+            fullReload={reloadOnExitToPublic}
             className="flex items-center gap-2 text-gray-500 hover:text-primary text-sm font-medium transition-colors"
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
             </svg>
             Back to Website
-          </Link>
+          </EntranceAwareLink>
         </div>
       </div>
 
@@ -435,13 +445,17 @@ export default function AdminLayout() {
       <div className={`hidden transition-[width] duration-300 lg:fixed lg:inset-y-0 lg:flex lg:flex-col ${desktopCollapsed ? 'lg:w-24' : 'lg:w-72'}`}>
         <div className="flex grow flex-col overflow-y-auto overflow-x-hidden border-r border-secondary-dark bg-white pt-4 pb-4">
           <div className="flex h-20 shrink-0 items-center border-b border-secondary-dark px-3">
-            <Link to="/" className="flex min-w-0 items-center justify-center">
-              <img 
-                src="/logo.jpeg" 
-                alt="Cornerstone" 
+            <EntranceAwareLink
+              to="/"
+              fullReload={reloadOnExitToPublic}
+              className="flex min-w-0 items-center justify-center"
+            >
+              <img
+                src="/logo.jpeg"
+                alt="Cornerstone"
                 className={`w-auto object-contain transition-[height,max-width] duration-300 ${desktopCollapsed ? 'h-10 max-w-18' : 'h-16 max-w-48'}`}
               />
-            </Link>
+            </EntranceAwareLink>
           </div>
           <div className="flex h-16 shrink-0 items-center px-6">
             <DesktopCollapseButton collapsed={desktopCollapsed} onToggle={() => setDesktopCollapsed((value) => !value)} />
@@ -479,7 +493,7 @@ export default function AdminLayout() {
             )}
           </nav>
           <div className={`mx-3 border-t border-secondary-dark py-4 ${desktopCollapsed ? 'px-0' : 'px-1'}`}>
-            <DesktopBackLink collapsed={desktopCollapsed} />
+            <DesktopBackLink collapsed={desktopCollapsed} reloadOnExit={reloadOnExitToPublic} />
           </div>
         </div>
       </div>
@@ -501,7 +515,7 @@ export default function AdminLayout() {
               {isClerkEnabled ? (
                 <SignedIn>
                   <UserButton
-                    afterSignOutUrl="/"
+                    afterSignOutUrl={authEntrance === 'payroll_staff' ? '/staff/sign-in' : '/'}
                     appearance={{
                       elements: {
                         avatarBox: "w-10 h-10 ring-2 ring-secondary-dark"

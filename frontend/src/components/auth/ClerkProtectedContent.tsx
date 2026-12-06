@@ -1,5 +1,8 @@
 import { useAuth, useUser, RedirectToSignIn } from '@clerk/clerk-react'
+import { Navigate, useLocation } from 'react-router-dom'
 import { useAuthContext } from '../../contexts/AuthContext'
+import { resolveSafeStaffReturnUrl } from '../../lib/authConfiguration'
+import AuthDenialScreen from './AuthDenialScreen'
 
 interface ClerkProtectedContentProps {
   children: React.ReactNode
@@ -7,18 +10,30 @@ interface ClerkProtectedContentProps {
 }
 
 export default function ClerkProtectedContent({ children, requiredRole }: ClerkProtectedContentProps) {
+  const location = useLocation()
   const { isLoaded, isSignedIn } = useAuth()
   const { user: clerkUser } = useUser()
-  const { userRole, isLoading: authLoading, isStaff } = useAuthContext()
+  const {
+    userRole,
+    isLoading: authLoading,
+    isStaff,
+    authErrorCode,
+    authErrorMessage,
+    authEntrance,
+    refreshAuth,
+  } = useAuthContext()
+
   const hasRequiredRole = !requiredRole || (
     requiredRole === 'staff' ? isStaff :
     requiredRole === 'admin' ? userRole === 'admin' :
     requiredRole === 'client' ? userRole === 'client' :
     userRole === requiredRole
   )
+
   const authStatus =
     !isLoaded || authLoading ? 'loading' :
-    !isSignedIn || !userRole ? 'unauthorized' :
+    !isSignedIn ? 'unauthenticated' :
+    !userRole ? 'auth_denied' :
     !hasRequiredRole ? 'access_denied' :
     'authorized'
 
@@ -30,8 +45,28 @@ export default function ClerkProtectedContent({ children, requiredRole }: ClerkP
     )
   }
 
-  if (authStatus === 'unauthorized' || !isSignedIn) {
+  if (authStatus === 'unauthenticated') {
+    if (authEntrance === 'payroll_staff') {
+      const requestedDestination = resolveSafeStaffReturnUrl(
+        `${location.pathname}${location.search}${location.hash}`,
+      )
+      const signInTarget =
+        requestedDestination === '/admin'
+          ? '/staff/sign-in'
+          : `/staff/sign-in?return_to=${encodeURIComponent(requestedDestination)}`
+      return <Navigate to={signInTarget} replace />
+    }
     return <RedirectToSignIn signInForceRedirectUrl={window.location.href} />
+  }
+
+  if (authStatus === 'auth_denied') {
+    return (
+      <AuthDenialScreen
+        code={authErrorCode}
+        message={authErrorMessage}
+        onRetry={refreshAuth}
+      />
+    )
   }
 
   if (authStatus === 'access_denied') {

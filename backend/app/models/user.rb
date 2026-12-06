@@ -51,7 +51,11 @@ class User < ApplicationRecord
   validates :employment_status, inclusion: { in: EMPLOYMENT_STATUSES }
   validates :terminated_at, presence: true, if: :terminated?
   validates :termination_reason, length: { maximum: 2_000 }, allow_blank: true
+  validates :payroll_clerk_id, uniqueness: true, allow_nil: true
+  validates :payroll_user_id, uniqueness: true, allow_nil: true
+  validate :validate_payroll_shared_staff_identity
 
+  before_validation :normalize_payroll_identity
   before_destroy :prevent_hard_deletion
 
   scope :admins, -> { where(role: "admin") }
@@ -79,20 +83,41 @@ class User < ApplicationRecord
     end
   end
 
+  def effective_role
+    @authorized_staff_role || role
+  end
+
+  def with_authorized_staff_role(staff_role)
+    unless %w[admin employee].include?(staff_role)
+      raise ArgumentError, "Invalid authorized staff role: #{staff_role.inspect}"
+    end
+
+    @authorized_staff_role = staff_role
+    self
+  end
+
   def admin?
-    role == "admin"
+    effective_role == "admin"
   end
 
   def employee?
-    role == "employee"
+    effective_role == "employee"
   end
 
   def client?
-    role == "client"
+    effective_role == "client"
   end
 
   def staff?
     admin? || employee?
+  end
+
+  def shared_staff_migrated?
+    shared_staff_login_migrated_at.present?
+  end
+
+  def payroll_identity_linked?
+    payroll_clerk_id.present? && payroll_issuer.present?
   end
 
   def employment_active?
@@ -146,6 +171,42 @@ class User < ApplicationRecord
   end
 
   private
+
+  def normalize_payroll_identity
+    self.payroll_clerk_id = payroll_clerk_id.to_s.strip.presence
+    raw_issuer = payroll_issuer.to_s.strip
+    self.payroll_issuer = raw_issuer.present? ? (IssuerUrl.normalize_issuer(raw_issuer) || raw_issuer) : nil
+  end
+
+  def validate_payroll_shared_staff_identity
+    has_any_payroll_field =
+      payroll_clerk_id.present? ||
+      payroll_issuer.present? ||
+      payroll_user_id.present? ||
+      shared_staff_login_migrated_at.present?
+
+    if has_any_payroll_field && !%w[admin employee].include?(role)
+      errors.add(:base, "Payroll shared staff identity can only be linked to staff accounts")
+    end
+
+    if has_any_payroll_field && (clerk_id.blank? || clerk_id.start_with?("pending_"))
+      errors.add(:base, "Payroll shared staff identity requires a bound Tax clerk_id")
+    end
+
+    if payroll_issuer.present? && IssuerUrl.normalize_issuer(payroll_issuer).nil?
+      errors.add(:payroll_issuer, "must be a valid http(s) URL")
+    end
+
+    if payroll_clerk_id.present? && payroll_issuer.blank?
+      errors.add(:payroll_issuer, "must be present when payroll_clerk_id is set")
+    elsif payroll_issuer.present? && payroll_clerk_id.blank?
+      errors.add(:payroll_clerk_id, "must be present when payroll_issuer is set")
+    end
+
+    if payroll_clerk_id.present? && payroll_clerk_id.start_with?("pending_")
+      errors.add(:payroll_clerk_id, "cannot be a pending placeholder")
+    end
+  end
 
   def prevent_hard_deletion
     errors.add(:base, "Users cannot be permanently deleted; terminate or deactivate the account instead")
