@@ -1,5 +1,6 @@
 import { Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import {
+  appendNonClerkHash,
   buildStaffSignInUrl,
   isSharedStaffLoginFlagEnabled,
   resolveSafeStaffReturnUrl,
@@ -12,10 +13,7 @@ export default function StaffEntryRedirect() {
     import.meta.env.VITE_STAFF_SHARED_LOGIN_ENABLED,
   )
   const rawReturnParam = searchParams.get('return_to') ?? searchParams.get('redirect_url')
-  const rawReturnTo =
-    rawReturnParam !== null && !rawReturnParam.includes('#') && location.hash
-      ? `${rawReturnParam}${location.hash}`
-      : rawReturnParam
+  const rawReturnTo = appendNonClerkHash(rawReturnParam, location.hash)
 
   const target = sharedStaffEntranceEnabled
     ? buildStaffSignInUrl(rawReturnTo)

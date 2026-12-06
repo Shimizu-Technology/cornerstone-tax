@@ -1,6 +1,6 @@
 import { useClerk, useUser } from '@clerk/clerk-react'
 import { useAuthContext } from '../../contexts/AuthContext'
-import { buildStaffSignInUrl } from '../../lib/authConfiguration'
+import { buildStaffSignInUrl, clearSafeStaffReturnUrl } from '../../lib/authConfiguration'
 
 interface AuthDenialScreenProps {
   code: string | null
@@ -89,6 +89,13 @@ function getDenialGuidance(code: string | null, message: string | null): DenialG
           message ||
           'Your Cornerstone Payroll staff authorization was denied. Contact an administrator if you believe this is a mistake.',
       }
+    case 'shared_staff_login_disabled':
+      return {
+        title: 'Shared staff sign-in unavailable',
+        description:
+          message ||
+          'Shared Cornerstone Payroll staff sign-in is currently disabled. Sign out and return through the legacy Cornerstone Tax entrance.',
+      }
     case 'payroll_verification_unavailable':
     case 'verification_not_configured':
     case 'auth_verification_failed':
@@ -122,6 +129,7 @@ export default function AuthDenialScreen({ code, message, returnTo, onRetry }: A
       : '/'
 
   const handleSignOut = () => {
+    clearSafeStaffReturnUrl()
     void signOut({ redirectUrl: signOutRedirectUrl })
   }
 

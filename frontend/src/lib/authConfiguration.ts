@@ -113,6 +113,14 @@ export function resolveSafeStaffReturnUrl(
   }
 }
 
+export function appendNonClerkHash(rawReturnParam: string | null, hash: string): string | null {
+  if (rawReturnParam === null) return null
+  if (!hash || rawReturnParam.includes('#') || hash.toLowerCase().startsWith('#__clerk')) {
+    return rawReturnParam
+  }
+  return `${rawReturnParam}${hash}`
+}
+
 export function buildStaffSignInUrl(rawReturnTo?: string | null): string {
   const safeReturnTo = resolveSafeStaffReturnUrl(rawReturnTo)
   return safeReturnTo === '/admin'

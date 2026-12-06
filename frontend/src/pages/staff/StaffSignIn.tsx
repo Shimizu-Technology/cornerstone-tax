@@ -4,6 +4,7 @@ import { Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { useAuthContext } from '../../contexts/AuthContext'
 import AuthDenialScreen from '../../components/auth/AuthDenialScreen'
 import {
+  appendNonClerkHash,
   clearSafeStaffReturnUrl,
   isSharedStaffLoginFlagEnabled,
   readSafeStaffReturnUrl,
@@ -21,8 +22,7 @@ function resolveStaffSignInReturnTo({
   isSubpath: boolean
 }): string {
   if (rawParam !== null) {
-    const candidate = !rawParam.includes('#') && hash ? `${rawParam}${hash}` : rawParam
-    return resolveSafeStaffReturnUrl(candidate)
+    return resolveSafeStaffReturnUrl(appendNonClerkHash(rawParam, hash))
   }
 
   if (isSubpath) {

@@ -74,6 +74,19 @@ RSpec.describe "Staff legacy access fence, live clock continuity, and rehearsed 
 
       expect(api_v1_controllers).not_to be_empty
 
+      unconditional_before_filters = lambda do |klass|
+        klass._process_action_callbacks.select do |cb|
+          next false unless cb.kind == :before
+          next false if Array(cb.instance_variable_get(:@if)).any?
+
+          Array(cb.instance_variable_get(:@unless)).all? do |condition|
+            condition.is_a?(AbstractController::Callbacks::ActionFilter) &&
+              condition.instance_variable_get(:@conditional_key) == :except &&
+              condition.instance_variable_get(:@actions).empty?
+          end
+        end.map(&:filter)
+      end
+
       api_v1_controllers.each do |controller_class|
         name = controller_class.name
         next if public_controllers.include?(name) ||
@@ -83,14 +96,60 @@ RSpec.describe "Staff legacy access fence, live clock continuity, and rehearsed 
         expect(controller_class.ancestors).to include(ClerkAuthenticatable),
           "Expected #{name} to include ClerkAuthenticatable"
 
-        before_callbacks = controller_class._process_action_callbacks
-                                           .select { |cb| cb.kind == :before }
-                                           .map(&:filter)
+        unconditional_auth_filters = unconditional_before_filters.call(controller_class) &
+                                     %i[authenticate_user! require_staff! require_admin! require_client!]
 
-        has_auth_gate = (%i[authenticate_user! require_staff! require_admin! require_client!] & before_callbacks).any?
-        expect(has_auth_gate).to be(true),
-          "Expected #{name} to enforce TaxRequestAuthenticator via a before_action auth filter (found: #{before_callbacks.inspect})"
+        expect(unconditional_auth_filters).not_to be_empty,
+          "Expected #{name} to enforce TaxRequestAuthenticator via an unconditional before_action auth filter"
       end
+
+      expect(unconditional_before_filters.call(Api::V1::ServiceTypesController))
+        .to include(:authenticate_user!, :require_staff!)
+    end
+
+    it "rejects client tokens with 403 staff_required and Cache-Control: no-store on GET /api/v1/service_types while allowing staff" do
+      client_record = Client.create!(
+        first_name: "Portal",
+        last_name: "Client",
+        email: "portal.service.types@example.com",
+        phone: "671-555-0190"
+      )
+      client_user = create(
+        :user,
+        role: "client",
+        client: client_record,
+        clerk_id: "user_tax_client_service_types",
+        email: "portal.service.types@example.com"
+      )
+      staff_user = create(
+        :user,
+        :employee,
+        clerk_id: "user_tax_staff_service_types",
+        email: "staff.service.types@example.com",
+        payroll_clerk_id: "user_payroll_staff_service_types",
+        payroll_issuer: payroll_issuer,
+        payroll_user_id: 9701,
+        payroll_grant_id: 9801,
+        shared_staff_login_migrated_at: 1.hour.ago
+      )
+
+      client_token = jwt_with_issuer(tax_issuer, sub: client_user.clerk_id)
+      allow(ClerkAuth).to receive(:verify)
+        .with(client_token)
+        .and_return({ "sub" => client_user.clerk_id, "email" => client_user.email })
+
+      get "/api/v1/service_types", headers: { "Authorization" => "Bearer #{client_token}" }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("staff_required")
+      expect(response.headers["Cache-Control"]).to include("no-store")
+
+      staff_token = jwt_with_issuer(payroll_issuer, sub: staff_user.payroll_clerk_id)
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: staff_token, origin: allowed_origin)
+        .and_return(payroll_ok_result(user: staff_user, tax_role: "employee"))
+
+      get "/api/v1/service_types", headers: { "Authorization" => "Bearer #{staff_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:ok)
     end
   end
 

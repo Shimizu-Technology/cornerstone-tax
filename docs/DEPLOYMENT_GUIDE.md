@@ -313,7 +313,7 @@ To prevent redirect loops for fenced staff accounts, always toggle the frontend 
   3. Set `VITE_STAFF_SHARED_LOGIN_ENABLED=true` on Netlify and finish deploying the frontend **before** enabling the backend flag.
   4. Set `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=true` on Render and deploy the backend.
 - **Rollback (disabling):**
-  1. Set `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=false` on Render first so legacy Tax staff tokens are accepted again.
+  1. Set `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=false` on Render first so legacy Tax staff tokens are accepted again. Keep `PAYROLL_CLERK_ISSUER` set during rollback so Payroll-issuer tokens deterministically receive `403 shared_staff_login_disabled` (with `Cache-Control: no-store`) rather than `401 invalid_issuer`.
   2. Set `VITE_STAFF_SHARED_LOGIN_ENABLED=false` on Netlify and redeploy the frontend.
 - **Rollback Rehearsal Checklist (staging & pre-cutover):**
   - **Staff bookmarks:**

@@ -58,7 +58,12 @@ vi.mock('../../contexts/AuthContext', () => ({
 import ClerkProtectedContent from '../../components/auth/ClerkProtectedContent'
 import StaffEntryRedirect from '../../components/auth/StaffEntryRedirect'
 import StaffSignIn from './StaffSignIn'
-import { clearSafeStaffReturnUrl, resolveClerkRuntimeConfig } from '../../lib/authConfiguration'
+import {
+  clearSafeStaffReturnUrl,
+  readSafeStaffReturnUrl,
+  resolveClerkRuntimeConfig,
+  saveSafeStaffReturnUrl,
+} from '../../lib/authConfiguration'
 
 function LocationProbe({ label }: { label: string }) {
   const location = useLocation()
@@ -246,6 +251,45 @@ describe('Staff bookmarks, safe return_to, legacy fence, and rollback behavior',
 
       renderStaffRoutes('/staff/sign-in')
       expect(screen.getByTestId('payroll-clerk-signin')).toHaveAttribute('data-force', '/admin')
+    })
+
+    it('skips Clerk-internal #__clerk hashes when forwarding location.hash into return_to', () => {
+      const signInView = renderStaffRoutes(
+        '/staff/sign-in?return_to=%2Fadmin%2Ftime#__clerk_status=verified',
+      )
+      expect(screen.getByTestId('payroll-clerk-signin')).toHaveAttribute('data-force', '/admin/time')
+      signInView.unmount()
+
+      const entryView = renderStaffRoutes('/staff?return_to=%2Fadmin%2Ftime#__clerk_handshake=abc')
+      expect(screen.getByTestId('payroll-clerk-signin')).toHaveAttribute('data-force', '/admin/time')
+      entryView.unmount()
+
+      renderStaffRoutes('/staff?return_to=%2Fadmin%2Ftime#active')
+      expect(screen.getByTestId('payroll-clerk-signin')).toHaveAttribute(
+        'data-force',
+        '/admin/time#active',
+      )
+    })
+
+    it('shows non-retryable guidance for shared_staff_login_disabled and clears stored return_to on sign-out', () => {
+      saveSafeStaffReturnUrl('/admin/time?date=2026-12-06#active')
+      authMocks.authEntrance = 'payroll_staff'
+      authMocks.isSignedIn = true
+      authMocks.userRole = null
+      authMocks.authErrorCode = 'shared_staff_login_disabled'
+      authMocks.authErrorMessage = 'Shared staff sign-in is currently disabled.'
+
+      renderStaffRoutes('/admin/time?date=2026-12-06#active')
+
+      expect(screen.getByText('Shared staff sign-in unavailable')).toBeInTheDocument()
+      expect(screen.getByText('Shared staff sign-in is currently disabled.')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Try Again' })).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sign Out' }))
+      expect(readSafeStaffReturnUrl()).toBe('/admin')
+      expect(authMocks.signOut).toHaveBeenCalledWith({
+        redirectUrl: '/staff/sign-in?return_to=%2Fadmin%2Ftime%3Fdate%3D2026-12-06%23active',
+      })
     })
 
     it('never falls back to legacy Clerk RedirectToSignIn when an unauthenticated legacy entrance hits /admin/* while shared login is enabled', () => {
