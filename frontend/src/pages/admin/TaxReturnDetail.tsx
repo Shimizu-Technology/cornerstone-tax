@@ -7,6 +7,7 @@ import { formatDate, formatDateTime } from '../../lib/dateUtils'
 import { getFilingStatusLabel } from '../../lib/constants'
 import NotFound from '../../components/common/NotFound'
 import DocumentUpload from '../../components/admin/DocumentUpload'
+import PayrollNoticeCue from '../../components/admin/PayrollNoticeCue'
 import { FadeUp, StaggerContainer, StaggerItem } from '../../components/ui/MotionComponents'
 
 // Define types locally to avoid Vite import caching issues
@@ -749,6 +750,11 @@ export default function TaxReturnDetailPage() {
                   <input type="date" value={detailsForm.due_on} onChange={e => setDetailsForm({ ...detailsForm, due_on: e.target.value })} className="w-full px-3 py-2 border border-secondary-dark rounded-xl" />
                 </div>
               </div>
+              {detailsForm.return_type === 'notice' && (
+                <div className="mt-4">
+                  <PayrollNoticeCue />
+                </div>
+              )}
             </div>
           </FadeUp>
 

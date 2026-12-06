@@ -205,6 +205,8 @@ Click **Advanced** → **Add Environment Variable**:
 | `PAYROLL_CLERK_ISSUER` | `https://your-payroll-app.clerk.accounts.dev` | Distinct Payroll Clerk issuer URL (must differ from `CLERK_ISSUER`) |
 | `PAYROLL_STAFF_ALLOWED_ORIGINS` | `https://your-tax-frontend.example.com` | Comma-separated allowed Tax frontend origins for shared staff access |
 | `TAX_STAFF_AUTH_SHARED_SECRET` | 32+ byte secret | Shared secret sent in `X-Shared-Secret` to Payroll staff verification endpoint |
+| `PAYROLL_APP_URL` | `https://your-payroll-app.example.com` | Web address of Cornerstone Payroll. Notice Response links employer payroll notices to `/app/agency-notices` there. |
+| `PAYROLL_NOTICE_ROUTING_ENABLED` | `false` (default) | Set to `true` only after an authorized staff account has opened Payroll Agency Notices. The cue also hides whenever the page doesn't answer. Set back to `false` to roll back. |
 | `RESEND_API_KEY` | `re_...` | If using Resend |
 | `MAILER_FROM_EMAIL` | `noreply@yourdomain.com` | If using Resend |
 | `AWS_ACCESS_KEY_ID` | `AKIA...` | If using S3 |

@@ -169,6 +169,9 @@ Rails.application.routes.draw do
         end
       end
 
+      # Where Notice Response routes employer payroll notices (staff only)
+      get "payroll_notice_destination", to: "payroll_notice_destinations#show"
+
       # Payroll checklist facade endpoints
       get "payroll_checklists/board", to: "payroll_checklists#board"
       resources :payroll_checklists, only: [] do

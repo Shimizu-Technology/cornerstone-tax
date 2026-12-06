@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../../lib/api'
 import type { WorkflowStage, UserSummary, ClientSummary } from '../../lib/api'
+import PayrollNoticeCue from './PayrollNoticeCue'
 
 interface NewTaxReturnModalProps {
   isOpen: boolean
@@ -415,6 +416,11 @@ export default function NewTaxReturnModal({ isOpen, onClose, defaultClient, onCr
                 <label className="mb-1 block text-sm font-medium text-gray-700">Form</label>
                 <input value={form.form_type} onChange={e => setForm({ ...form, form_type: e.target.value })} placeholder="1040, 1120S, 1065..." className="w-full rounded-xl border border-secondary-dark px-3 py-2" />
               </div>
+              {form.return_type === 'notice' && (
+                <div className="md:col-span-2">
+                  <PayrollNoticeCue />
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-sm font-medium text-gray-700">Priority</label>
                 <select value={form.priority} onChange={e => setForm({ ...form, priority: e.target.value })} className="w-full rounded-xl border border-secondary-dark px-3 py-2">
