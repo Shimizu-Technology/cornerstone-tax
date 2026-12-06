@@ -1,5 +1,7 @@
 import { useAuth, useUser, RedirectToSignIn } from '@clerk/clerk-react'
+import { Navigate } from 'react-router-dom'
 import { useAuthContext } from '../../contexts/AuthContext'
+import AuthDenialScreen from './AuthDenialScreen'
 
 interface ClerkProtectedContentProps {
   children: React.ReactNode
@@ -9,16 +11,27 @@ interface ClerkProtectedContentProps {
 export default function ClerkProtectedContent({ children, requiredRole }: ClerkProtectedContentProps) {
   const { isLoaded, isSignedIn } = useAuth()
   const { user: clerkUser } = useUser()
-  const { userRole, isLoading: authLoading, isStaff } = useAuthContext()
+  const {
+    userRole,
+    isLoading: authLoading,
+    isStaff,
+    authErrorCode,
+    authErrorMessage,
+    authEntrance,
+    refreshAuth,
+  } = useAuthContext()
+
   const hasRequiredRole = !requiredRole || (
     requiredRole === 'staff' ? isStaff :
     requiredRole === 'admin' ? userRole === 'admin' :
     requiredRole === 'client' ? userRole === 'client' :
     userRole === requiredRole
   )
+
   const authStatus =
     !isLoaded || authLoading ? 'loading' :
-    !isSignedIn || !userRole ? 'unauthorized' :
+    !isSignedIn ? 'unauthenticated' :
+    !userRole ? 'auth_denied' :
     !hasRequiredRole ? 'access_denied' :
     'authorized'
 
@@ -30,8 +43,21 @@ export default function ClerkProtectedContent({ children, requiredRole }: ClerkP
     )
   }
 
-  if (authStatus === 'unauthorized' || !isSignedIn) {
+  if (authStatus === 'unauthenticated') {
+    if (authEntrance === 'payroll_staff') {
+      return <Navigate to="/staff/sign-in" replace />
+    }
     return <RedirectToSignIn signInForceRedirectUrl={window.location.href} />
+  }
+
+  if (authStatus === 'auth_denied') {
+    return (
+      <AuthDenialScreen
+        code={authErrorCode}
+        message={authErrorMessage}
+        onRetry={refreshAuth}
+      />
+    )
   }
 
   if (authStatus === 'access_denied') {

@@ -7,6 +7,17 @@ class ClerkAuth
   JWKS_CACHE_TTL = 1.hour
 
   class << self
+    # Normalized Tax Clerk issuer URL from CLERK_ISSUER (or derived from CLERK_JWKS_URL)
+    def configured_issuer
+      explicit = PayrollStaffAuthClient.normalize_issuer(ENV["CLERK_ISSUER"])
+      return explicit if explicit.present?
+
+      jwks = ENV["CLERK_JWKS_URL"].to_s.strip
+      return nil unless jwks.end_with?("/.well-known/jwks.json")
+
+      PayrollStaffAuthClient.normalize_issuer(jwks.delete_suffix("/.well-known/jwks.json"))
+    end
+
     # Verify a Clerk JWT token
     # @param token [String] The JWT token from the Authorization header
     # @return [Hash, nil] The decoded token payload, or nil if invalid
@@ -21,10 +32,18 @@ class ClerkAuth
       jwks = fetch_jwks
       return nil if jwks.nil?
 
-      decoded = JWT.decode(token, nil, true, {
+      decode_options = {
         algorithms: ["RS256"],
         jwks: jwks
-      })
+      }
+
+      issuer = configured_issuer
+      if issuer.present?
+        decode_options[:verify_iss] = true
+        decode_options[:iss] = [issuer, "#{issuer}/"]
+      end
+
+      decoded = JWT.decode(token, nil, true, decode_options)
 
       decoded.first
     rescue JWT::DecodeError => e

@@ -4,23 +4,34 @@ import type { ReactNode } from 'react'
 import { useAuth, useUser } from '@clerk/clerk-react'
 import { setAuthTokenGetter, api } from '../lib/api'
 import { purgeTimeDrafts } from '../components/time-tracking/logMyDayDrafts'
+import type { AuthEntrance } from '../lib/authConfiguration'
+
+type UserRole = 'admin' | 'employee' | 'client' | null
 
 interface AuthContextType {
   isClerkEnabled: boolean
   isSignedIn: boolean
   isLoading: boolean
-  userRole: 'admin' | 'employee' | 'client' | null
+  userRole: UserRole
   isClient: boolean
   isStaff: boolean
+  authErrorCode: string | null
+  authErrorMessage: string | null
+  authEntrance: AuthEntrance
+  refreshAuth: () => void
 }
 
-const AuthContext = createContext<AuthContextType>({ 
+const AuthContext = createContext<AuthContextType>({
   isClerkEnabled: false,
   isSignedIn: false,
   isLoading: true,
   userRole: null,
   isClient: false,
   isStaff: false,
+  authErrorCode: null,
+  authErrorMessage: null,
+  authEntrance: 'legacy',
+  refreshAuth: () => {},
 })
 
 export function useAuthContext() {
@@ -30,42 +41,22 @@ export function useAuthContext() {
 interface AuthProviderProps {
   children: ReactNode
   isClerkEnabled: boolean
+  authEntrance?: AuthEntrance
 }
 
-const ROLE_CACHE_PREFIX = 'cst_role_'
-const ROLE_CACHE_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
-type UserRole = 'admin' | 'employee' | 'client' | null
-
-function getCachedRole(clerkId: string | undefined): UserRole {
-  if (!clerkId) return null
-  const raw = localStorage.getItem(`${ROLE_CACHE_PREFIX}${clerkId}`)
-  if (!raw) return null
-  try {
-    const { role, ts } = JSON.parse(raw)
-    if (Date.now() - ts > ROLE_CACHE_TTL_MS) {
-      localStorage.removeItem(`${ROLE_CACHE_PREFIX}${clerkId}`)
-      return null
-    }
-    if (role === 'admin' || role === 'employee' || role === 'client') return role
-  } catch { /* corrupted entry */ }
-  localStorage.removeItem(`${ROLE_CACHE_PREFIX}${clerkId}`)
-  return null
-}
-
-function setCachedRole(clerkId: string | undefined, role: UserRole) {
-  if (!clerkId) return
-  if (role) {
-    localStorage.setItem(`${ROLE_CACHE_PREFIX}${clerkId}`, JSON.stringify({ role, ts: Date.now() }))
-  } else {
-    localStorage.removeItem(`${ROLE_CACHE_PREFIX}${clerkId}`)
-  }
-}
-
-function ClerkAuthProvider({ children }: { children: ReactNode }) {
+function ClerkAuthProvider({
+  children,
+  authEntrance,
+}: {
+  children: ReactNode
+  authEntrance: AuthEntrance
+}) {
   const { getToken, isLoaded, isSignedIn } = useAuth()
   const { user: clerkUser } = useUser()
-  const [userRole, setUserRole] = useState<'admin' | 'employee' | 'client' | null>(null)
+  const [userRole, setUserRole] = useState<UserRole>(null)
   const [roleFetched, setRoleFetched] = useState(false)
+  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null)
+  const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null)
   const fetchedRef = useRef(false)
   const fetchRoleRef = useRef<((retryCount?: number) => Promise<void>) | undefined>(undefined)
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -74,9 +65,6 @@ function ClerkAuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const currentClerkId = clerkUser?.id ?? null
     if (currentClerkId !== lastClerkIdRef.current) {
-      if (lastClerkIdRef.current && !currentClerkId) {
-        setCachedRole(lastClerkIdRef.current, null)
-      }
       // Signed out, or a different person signed in: unsaved time drafts
       // (descriptions, client ids) must not outlive the session.
       if (lastClerkIdRef.current) purgeTimeDrafts()
@@ -103,6 +91,8 @@ function ClerkAuthProvider({ children }: { children: ReactNode }) {
   const fetchRole = useCallback(async (retryCount = 0) => {
     if (!isLoaded || !isSignedIn || !clerkUserId) {
       setUserRole(null)
+      setAuthErrorCode(null)
+      setAuthErrorMessage(null)
       setRoleFetched(true)
       return
     }
@@ -113,29 +103,45 @@ function ClerkAuthProvider({ children }: { children: ReactNode }) {
     try {
       const response = await api.getCurrentUser()
       if (response.data?.user) {
-        const role = response.data.user.role
-        setUserRole(role)
-        setCachedRole(clerkUserId, role)
+        setUserRole(response.data.user.role)
+        setAuthErrorCode(null)
+        setAuthErrorMessage(null)
         setRoleFetched(true)
-      } else if (response.status === 403) {
+      } else if (response.status === 401 || response.status === 403) {
+        // Explicit authorization denial: fail closed immediately without retrying or cached-role fallback.
         setUserRole(null)
-        setCachedRole(clerkUserId, null)
+        setAuthErrorCode(response.code ?? null)
+        setAuthErrorMessage(response.error ?? 'Access denied')
         setRoleFetched(true)
       } else {
-        throw new Error('No user in response')
+        const error = new Error(response.error || 'No user in response') as Error & { code?: string }
+        error.code = response.code
+        throw error
       }
-    } catch {
+    } catch (error) {
       fetchedRef.current = false
       if (retryCount < 2) {
         const delay = (retryCount + 1) * 1500
         retryTimerRef.current = setTimeout(() => fetchRoleRef.current?.(retryCount + 1), delay)
       } else {
-        const fallback = getCachedRole(clerkUserId)
-        setUserRole(fallback)
+        // Never fall back to cached roles on error: fail closed to userRole = null.
+        const err = error as Error & { code?: string }
+        setUserRole(null)
+        setAuthErrorCode(err?.code ?? 'auth_verification_failed')
+        setAuthErrorMessage(err?.message || 'Unable to verify your session right now. Please try again.')
         setRoleFetched(true)
       }
     }
   }, [isLoaded, isSignedIn, clerkUserId])
+
+  const refreshAuth = useCallback(() => {
+    clearTimeout(retryTimerRef.current)
+    fetchedRef.current = false
+    setRoleFetched(false)
+    setAuthErrorCode(null)
+    setAuthErrorMessage(null)
+    void fetchRoleRef.current?.(0)
+  }, [])
 
   useLayoutEffect(() => {
     fetchRoleRef.current = fetchRole
@@ -148,48 +154,68 @@ function ClerkAuthProvider({ children }: { children: ReactNode }) {
       clearTimeout(retryTimerRef.current)
       fetchedRef.current = false
       setUserRole(null)
+      setAuthErrorCode(null)
+      setAuthErrorMessage(null)
       setRoleFetched(true)
     }
     return () => clearTimeout(retryTimerRef.current)
   }, [isLoaded, isSignedIn, fetchRole])
 
   return (
-    <AuthContext.Provider value={{ 
-      isClerkEnabled: true, 
+    <AuthContext.Provider value={{
+      isClerkEnabled: true,
       isSignedIn: isSignedIn ?? false,
       isLoading: !isLoaded || (isSignedIn === true && !roleFetched),
       userRole,
       isClient: userRole === 'client',
       isStaff: userRole === 'admin' || userRole === 'employee',
+      authErrorCode,
+      authErrorMessage,
+      authEntrance,
+      refreshAuth,
     }}>
       {children}
     </AuthContext.Provider>
   )
 }
 
-function NoAuthProvider({ children }: { children: ReactNode }) {
+function NoAuthProvider({
+  children,
+  authEntrance,
+}: {
+  children: ReactNode
+  authEntrance: AuthEntrance
+}) {
   useEffect(() => {
     setAuthTokenGetter(async () => null)
   }, [])
 
   return (
-    <AuthContext.Provider value={{ 
-      isClerkEnabled: false, 
+    <AuthContext.Provider value={{
+      isClerkEnabled: false,
       isSignedIn: false,
       isLoading: false,
       userRole: null,
       isClient: false,
       isStaff: false,
+      authErrorCode: null,
+      authErrorMessage: null,
+      authEntrance,
+      refreshAuth: () => {},
     }}>
       {children}
     </AuthContext.Provider>
   )
 }
 
-export function AuthProvider({ children, isClerkEnabled }: AuthProviderProps) {
+export function AuthProvider({
+  children,
+  isClerkEnabled,
+  authEntrance = 'legacy',
+}: AuthProviderProps) {
   if (isClerkEnabled) {
-    return <ClerkAuthProvider>{children}</ClerkAuthProvider>
+    return <ClerkAuthProvider authEntrance={authEntrance}>{children}</ClerkAuthProvider>
   }
 
-  return <NoAuthProvider>{children}</NoAuthProvider>
+  return <NoAuthProvider authEntrance={authEntrance}>{children}</NoAuthProvider>
 }

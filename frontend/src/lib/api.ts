@@ -81,6 +81,7 @@ async function fetchApi<T>(
           error: data.error || 'Authentication required',
           errors: data.errors || ['Please sign in to continue'],
           status: response.status,
+          code: data.code,
         };
       }
       // CST-28: Handle 403 Forbidden properly
@@ -89,6 +90,7 @@ async function fetchApi<T>(
           error: data.error || 'Access denied',
           errors: data.errors || ['You do not have permission to perform this action'],
           status: response.status,
+          code: data.code,
         };
       }
       return {

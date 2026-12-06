@@ -50,4 +50,74 @@ RSpec.describe User, type: :model do
       expect(User.exists?(employee.id)).to eq(true)
     end
   end
+
+  describe "payroll shared staff identity" do
+    let(:payroll_issuer) { "https://payroll.clerk.accounts.dev" }
+
+    it "links payroll identity on staff while preserving legacy clerk_id" do
+      staff = create(:user, :employee, clerk_id: "user_legacy_tax_1")
+
+      staff.update!(
+        payroll_clerk_id: "user_payroll_1",
+        payroll_issuer: "#{payroll_issuer}/",
+        payroll_user_id: 42,
+        shared_staff_login_migrated_at: Time.current
+      )
+
+      expect(staff.reload.clerk_id).to eq("user_legacy_tax_1")
+      expect(staff.payroll_issuer).to eq(payroll_issuer)
+      expect(staff).to be_payroll_identity_linked
+      expect(staff).to be_shared_staff_migrated
+    end
+
+    it "rejects payroll identity fields on client accounts at model and DB level" do
+      client_user = create(:user, role: "client")
+
+      client_user.payroll_clerk_id = "user_payroll_client"
+      client_user.payroll_issuer = payroll_issuer
+      expect(client_user).not_to be_valid
+
+      expect {
+        client_user.update_columns(
+          payroll_clerk_id: "user_payroll_client",
+          payroll_issuer: payroll_issuer
+        )
+      }.to raise_error(ActiveRecord::StatementInvalid)
+    end
+
+    it "requires payroll_clerk_id and payroll_issuer as a pair at model and DB level" do
+      staff = create(:user, :employee)
+
+      staff.payroll_clerk_id = "user_payroll_only"
+      expect(staff).not_to be_valid
+
+      expect {
+        staff.update_columns(payroll_clerk_id: "user_payroll_only", payroll_issuer: nil)
+      }.to raise_error(ActiveRecord::StatementInvalid)
+
+      staff.payroll_clerk_id = nil
+      staff.payroll_issuer = payroll_issuer
+      expect(staff).not_to be_valid
+    end
+
+    it "rejects pending placeholders for payroll_clerk_id" do
+      staff = build(:user, :employee, payroll_clerk_id: "pending_123", payroll_issuer: payroll_issuer)
+      expect(staff).not_to be_valid
+      expect(staff.errors[:payroll_clerk_id]).to include("cannot be a pending placeholder")
+    end
+
+    it "enforces uniqueness for non-null payroll_clerk_id and payroll_user_id" do
+      create(:user, :employee, payroll_clerk_id: "user_payroll_dup", payroll_issuer: payroll_issuer, payroll_user_id: 99)
+
+      dup_clerk = build(:user, :admin, payroll_clerk_id: "user_payroll_dup", payroll_issuer: payroll_issuer, payroll_user_id: 100)
+      expect(dup_clerk).not_to be_valid
+
+      dup_user = build(:user, :admin, payroll_clerk_id: "user_payroll_other", payroll_issuer: payroll_issuer, payroll_user_id: 99)
+      expect(dup_user).not_to be_valid
+
+      # Multiple users with nil payroll fields remain valid
+      expect(create(:user, :employee)).to be_persisted
+      expect(create(:user, :employee)).to be_persisted
+    end
+  end
 end

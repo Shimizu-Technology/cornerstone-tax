@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react"
-import { BrowserRouter, Routes, Route } from "react-router-dom"
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom"
+import { isSharedStaffLoginFlagEnabled } from "./lib/authConfiguration"
 
 // Analytics
 import { PostHogPageView } from "./providers/PostHogProvider"
@@ -42,6 +43,11 @@ const TimeTracking = lazy(() => import("./pages/admin/TimeTracking"))
 const Schedule = lazy(() => import("./pages/admin/Schedule"))
 const Operations = lazy(() => import("./pages/admin/Operations"))
 const DailyTaskBoard = lazy(() => import("./pages/admin/DailyTaskBoard"))
+const StaffSignIn = lazy(() => import("./pages/staff/StaffSignIn"))
+
+const sharedStaffEntranceEnabled = isSharedStaffLoginFlagEnabled(
+  import.meta.env.VITE_STAFF_SHARED_LOGIN_ENABLED,
+)
 
 // Loading fallback for lazy routes
 function AdminLoadingFallback() {
@@ -73,6 +79,20 @@ function App() {
         <Route path="/intake" element={<IntakeForm />} />
         <Route path="/intake/personal" element={<IntakeForm />} />
         <Route path="/intake/business" element={<IntakeForm />} />
+
+        {/* Dedicated Staff Entrance (Payroll Clerk when VITE_STAFF_SHARED_LOGIN_ENABLED=true) */}
+        <Route
+          path="/staff"
+          element={<Navigate to={sharedStaffEntranceEnabled ? "/staff/sign-in" : "/admin"} replace />}
+        />
+        <Route
+          path="/staff/sign-in/*"
+          element={
+            <Suspense fallback={<AdminLoadingFallback />}>
+              <StaffSignIn />
+            </Suspense>
+          }
+        />
 
         {/* Admin Dashboard - Protected (staff = admin or employee) */}
         <Route
