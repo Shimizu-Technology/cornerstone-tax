@@ -3,6 +3,7 @@
 require "ipaddr"
 require "net/http"
 require "openssl"
+require "timeout"
 require "uri"
 
 # Where Notice Response sends an employer payroll notice (941, W-1, SSA, W-2):
@@ -46,7 +47,7 @@ class PayrollNoticeDestination
 
       base_uri = URI.parse(base)
       host = base_uri.host&.downcase
-      return nil if host.blank? || base_uri.userinfo.present? || base_uri.query.present? || base_uri.fragment.present?
+      return nil if host.blank? || base_uri.userinfo.present? || !base_uri.query.nil? || !base_uri.fragment.nil?
       return nil unless base_uri.path.blank? || base_uri.path == "/"
 
       scheme = base_uri.scheme&.downcase
@@ -68,6 +69,7 @@ class PayrollNoticeDestination
       return false if bare == "localhost" || bare.end_with?(".localhost")
 
       ip = IPAddr.new(bare)
+      ip = ip.native if ip.ipv4_mapped?
       !(ip.loopback? || ip.link_local? || ip.private? || ip.to_i.zero?)
     rescue IPAddr::InvalidAddressError
       true
@@ -97,7 +99,9 @@ class PayrollNoticeDestination
       http.max_retries = 0
 
       started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      response = http.request(Net::HTTP::Get.new(uri.request_uri, "Accept" => "text/html"))
+      response = Timeout.timeout(TOTAL_TIMEOUT_SECONDS) do
+        http.request(Net::HTTP::Get.new(uri.request_uri, "Accept" => "text/html"))
+      end
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at
       if elapsed > TOTAL_TIMEOUT_SECONDS
         Rails.logger.warn("PayrollNoticeDestination probe too slow")

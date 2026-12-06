@@ -302,4 +302,21 @@ RSpec.describe PayrollNoticeDestination do
       expect(http).to have_received(:request).once
     end
   end
+
+  describe "in-flight deadline and IPv4-mapped IPv6 rejection" do
+    it "rejects IPv4-mapped IPv6 loopback/link-local literals outside development" do
+      %w[https://[::ffff:127.0.0.1] https://[::ffff:169.254.169.254]].each do |bad_url|
+        ENV["PAYROLL_APP_URL"] = bad_url
+        expect(Net::HTTP).not_to receive(:new)
+        expect(described_class.current).to eq(enabled: false, url: nil)
+      end
+    end
+
+    it "enforces TOTAL_TIMEOUT_SECONDS in-flight via Timeout.timeout" do
+      allow(Timeout).to receive(:timeout).with(described_class::TOTAL_TIMEOUT_SECONDS).and_raise(Timeout::Error)
+      stub_http(code: 200)
+
+      expect(described_class.current).to eq(enabled: false, url: nil)
+    end
+  end
 end
