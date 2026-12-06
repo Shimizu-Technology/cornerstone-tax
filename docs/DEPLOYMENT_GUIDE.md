@@ -199,6 +199,7 @@ Click **Advanced** → **Add Environment Variable**:
 | `SECRET_KEY_BASE` | Generate with `rails secret` | Or use master.key |
 | `FRONTEND_URL` | `https://yourapp.netlify.app` | For CORS |
 | `CLERK_JWKS_URL` | `https://.../.well-known/jwks.json` | If using Clerk |
+| `CLERK_ISSUER` | `https://your-app.clerk.accounts.dev` | Required if `CLERK_JWKS_URL` uses a custom path or query string that cannot derive the Tax token issuer |
 | `RESEND_API_KEY` | `re_...` | If using Resend |
 | `MAILER_FROM_EMAIL` | `noreply@yourdomain.com` | If using Resend |
 | `AWS_ACCESS_KEY_ID` | `AKIA...` | If using S3 |

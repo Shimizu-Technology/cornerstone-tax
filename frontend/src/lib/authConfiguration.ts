@@ -35,13 +35,56 @@ export function isSharedStaffLoginEnabled(
 }
 
 export function isSharedStaffPath(pathname: string): boolean {
-  const normalized = pathname.trim()
+  const normalized = pathname.trim().toLowerCase()
   return (
     normalized === '/staff' ||
     normalized.startsWith('/staff/') ||
     normalized === '/admin' ||
     normalized.startsWith('/admin/')
   )
+}
+
+export function crossesAuthEntrance({
+  fromPathname,
+  toPathname,
+  sharedStaffLoginFlag,
+}: {
+  fromPathname: string
+  toPathname: string
+  sharedStaffLoginFlag: string | undefined
+}): boolean {
+  if (!isSharedStaffLoginFlagEnabled(sharedStaffLoginFlag)) {
+    return false
+  }
+  return isSharedStaffPath(fromPathname) !== isSharedStaffPath(toPathname)
+}
+
+export function resolveSafeStaffReturnUrl(
+  raw: string | null | undefined,
+  fallback = '/admin',
+): string {
+  const candidate = raw?.trim()
+  if (!candidate || !candidate.startsWith('/') || candidate.startsWith('//') || candidate.includes('\\')) {
+    return fallback
+  }
+
+  try {
+    const parsed = new URL(candidate, 'https://cornerstone.local')
+    if (parsed.origin !== 'https://cornerstone.local') {
+      return fallback
+    }
+
+    const normalizedPath = parsed.pathname.toLowerCase()
+    const isAllowedAdminPath =
+      normalizedPath === '/admin' || normalizedPath.startsWith('/admin/')
+    if (!isAllowedAdminPath) {
+      return fallback
+    }
+
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`
+  } catch {
+    return fallback
+  }
 }
 
 export function resolveClerkRuntimeConfig({

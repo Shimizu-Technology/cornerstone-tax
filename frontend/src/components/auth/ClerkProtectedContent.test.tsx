@@ -1,5 +1,5 @@
 import { render, screen } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const authMocks = vi.hoisted(() => ({
@@ -89,5 +89,35 @@ describe('ClerkProtectedContent', () => {
     )
 
     expect(screen.getByText('Staff Sign-In Page')).toBeInTheDocument()
+  })
+
+  it('preserves deep-link pathname, search, and hash through /staff/sign-in', () => {
+    authMocks.isSignedIn = false
+    authMocks.authEntrance = 'payroll_staff'
+
+    function StaffSignInLocationProbe() {
+      const location = useLocation()
+      return <div data-testid="signin-location">{`${location.pathname}${location.search}`}</div>
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/admin/returns/123?tab=documents#files']}>
+        <Routes>
+          <Route
+            path="/admin/returns/:id"
+            element={
+              <ClerkProtectedContent requiredRole="staff">
+                <div>Return 123</div>
+              </ClerkProtectedContent>
+            }
+          />
+          <Route path="/staff/sign-in" element={<StaffSignInLocationProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByTestId('signin-location')).toHaveTextContent(
+      '/staff/sign-in?return_to=%2Fadmin%2Freturns%2F123%3Ftab%3Ddocuments%23files',
+    )
   })
 })

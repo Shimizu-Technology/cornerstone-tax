@@ -65,9 +65,51 @@ RSpec.describe User, type: :model do
       )
 
       expect(staff.reload.clerk_id).to eq("user_legacy_tax_1")
+      expect(staff.payroll_clerk_id).to eq("user_payroll_1")
+      expect(staff.payroll_user_id).to eq(42)
       expect(staff.payroll_issuer).to eq(payroll_issuer)
       expect(staff).to be_payroll_identity_linked
       expect(staff).to be_shared_staff_migrated
+    end
+
+    it "rejects invalid nonblank payroll_issuer values" do
+      staff = build(:user, :employee, payroll_clerk_id: "user_payroll_invalid_iss", payroll_issuer: "not-a-url")
+      expect(staff).not_to be_valid
+      expect(staff.errors[:payroll_issuer]).to include("must be a valid http(s) URL")
+
+      ftp_staff = build(:user, :employee, payroll_clerk_id: "user_payroll_ftp", payroll_issuer: "ftp://payroll.example.com")
+      expect(ftp_staff).not_to be_valid
+      expect(ftp_staff.errors[:payroll_issuer]).to include("must be a valid http(s) URL")
+    end
+
+    it "rejects payroll identity fields or migration marker when clerk_id is blank or pending_" do
+      pending_linked = build(
+        :user,
+        :employee,
+        clerk_id: "pending_staff_1",
+        payroll_clerk_id: "user_payroll_pending",
+        payroll_issuer: payroll_issuer
+      )
+      expect(pending_linked).not_to be_valid
+      expect(pending_linked.errors[:base]).to include("Payroll shared staff identity requires a bound Tax clerk_id")
+
+      pending_migrated = build(
+        :user,
+        :employee,
+        clerk_id: "pending_staff_2",
+        shared_staff_login_migrated_at: Time.current
+      )
+      expect(pending_migrated).not_to be_valid
+      expect(pending_migrated.errors[:base]).to include("Payroll shared staff identity requires a bound Tax clerk_id")
+
+      blank_clerk_migrated = build(
+        :user,
+        :employee,
+        clerk_id: "",
+        payroll_user_id: 55
+      )
+      expect(blank_clerk_migrated).not_to be_valid
+      expect(blank_clerk_migrated.errors[:base]).to include("Payroll shared staff identity requires a bound Tax clerk_id")
     end
 
     it "rejects payroll identity fields on client accounts at model and DB level" do

@@ -17,7 +17,7 @@ class AddPayrollSharedStaffIdentityToUsers < ActiveRecord::Migration[8.1]
               name: "index_users_on_payroll_user_id_unique"
 
     add_check_constraint :users,
-                         "(payroll_clerk_id IS NULL AND payroll_issuer IS NULL AND payroll_user_id IS NULL AND shared_staff_login_migrated_at IS NULL) OR role IN ('admin', 'employee')",
+                         "(payroll_clerk_id IS NULL AND payroll_issuer IS NULL AND payroll_user_id IS NULL AND shared_staff_login_migrated_at IS NULL) OR (role IS NOT NULL AND role IN ('admin', 'employee'))",
                          name: "check_users_payroll_identity_staff_only"
     add_check_constraint :users,
                          "(payroll_clerk_id IS NULL) = (payroll_issuer IS NULL)",

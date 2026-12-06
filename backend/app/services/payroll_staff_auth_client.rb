@@ -109,9 +109,13 @@ class PayrollStaffAuthClient
 
     def build_verify_uri(base_url)
       uri = URI.parse("#{base_url}#{VERIFY_PATH}")
-      return nil unless %w[http https].include?(uri.scheme&.downcase) && uri.host.present?
+      scheme = uri.scheme&.downcase
+      host = uri.host&.downcase
+      return nil if host.blank?
+      return uri if scheme == "https"
+      return uri if scheme == "http" && Rails.env.development? && %w[localhost 127.0.0.1].include?(host)
 
-      uri
+      nil
     rescue URI::InvalidURIError
       nil
     end

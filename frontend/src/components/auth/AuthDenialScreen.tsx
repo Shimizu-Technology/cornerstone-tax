@@ -113,7 +113,7 @@ export default function AuthDenialScreen({ code, message, onRetry }: AuthDenialS
           {guidance.showStaffSignInLink && (
             <a
               href="/staff/sign-in"
-              className="w-full sm:w-auto px-5 py-2.5 bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors text-sm font-medium"
+              className="w-full sm:w-auto !min-h-12 inline-flex items-center justify-center px-5 py-2.5 bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors text-sm font-medium"
             >
               Go to Staff Sign-In
             </a>
@@ -122,7 +122,7 @@ export default function AuthDenialScreen({ code, message, onRetry }: AuthDenialS
             <button
               type="button"
               onClick={onRetry}
-              className="w-full sm:w-auto px-5 py-2.5 bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors text-sm font-medium"
+              className="w-full sm:w-auto !min-h-12 inline-flex items-center justify-center px-5 py-2.5 bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors text-sm font-medium"
             >
               Try Again
             </button>

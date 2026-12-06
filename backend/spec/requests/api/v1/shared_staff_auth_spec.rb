@@ -86,6 +86,28 @@ RSpec.describe "Shared Payroll staff entrance & issuer dispatch", type: :request
       expect(response).to have_http_status(:ok)
       expect(JSON.parse(response.body).dig("user", "id")).to eq(staff.id)
     end
+
+    it "allows valid Tax tokens when PAYROLL_CLERK_ISSUER collides with CLERK_ISSUER while flag is OFF" do
+      ENV["PAYROLL_CLERK_ISSUER"] = tax_issuer
+      staff = create(:user, :employee, clerk_id: "user_tax_colliding_rollback")
+      token = jwt_with_issuer(tax_issuer, sub: staff.clerk_id)
+      allow(ClerkAuth).to receive(:verify).with(token).and_return({ "sub" => staff.clerk_id, "email" => staff.email })
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{token}" }
+      expect(response).to have_http_status(:ok)
+      expect(JSON.parse(response.body).dig("user", "id")).to eq(staff.id)
+    end
+  end
+
+  describe "issuer collision guard when enabled" do
+    it "fails closed with 503 invalid_issuer_configuration when PAYROLL_CLERK_ISSUER equals CLERK_ISSUER" do
+      ENV["PAYROLL_CLERK_ISSUER"] = tax_issuer
+      token = jwt_with_issuer(tax_issuer, sub: "user_any")
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:service_unavailable)
+      expect(JSON.parse(response.body)["code"]).to eq("invalid_issuer_configuration")
+    end
   end
 
   describe "Payroll issuer branch" do
@@ -187,6 +209,18 @@ RSpec.describe "Shared Payroll staff entrance & issuer dispatch", type: :request
       get "/api/v1/service_types", headers: {
         "Authorization" => "Bearer #{token}",
         "Origin" => "https://evil.example.com"
+      }
+
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("origin_not_allowed")
+    end
+
+    it "rejects missing Origin headers before calling Payroll" do
+      token = jwt_with_issuer(payroll_issuer, sub: staff_user.payroll_clerk_id)
+      expect(PayrollStaffAuthClient).not_to receive(:verify)
+
+      get "/api/v1/service_types", headers: {
+        "Authorization" => "Bearer #{token}"
       }
 
       expect(response).to have_http_status(:forbidden)
@@ -328,7 +362,10 @@ RSpec.describe "Shared Payroll staff entrance & issuer dispatch", type: :request
         :user,
         :employee,
         clerk_id: "pending_staff_linked",
-        email: "linked.staff@example.com",
+        email: "linked.staff@example.com"
+      )
+      # Simulate a pre-existing DB row bypassing model validations for defense-in-depth coverage
+      linked_pending_staff.update_columns(
         payroll_clerk_id: "user_payroll_linked_staff",
         payroll_issuer: payroll_issuer
       )

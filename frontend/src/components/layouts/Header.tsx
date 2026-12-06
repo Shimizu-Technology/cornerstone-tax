@@ -8,6 +8,7 @@ import {
   UserButton,
 } from '@clerk/clerk-react'
 import { useAuthContext } from '../../contexts/AuthContext'
+import { crossesAuthEntrance } from '../../lib/authConfiguration'
 
 const navigation = [
   { name: 'Home', href: '/' },
@@ -18,10 +19,16 @@ const navigation = [
 
 function AuthSection({ mobile = false }: { mobile?: boolean }) {
   const { isClerkEnabled, isClient, isLoading } = useAuthContext()
+  const location = useLocation()
   if (!isClerkEnabled) return null
 
   const dashboardHref = isClient ? '/portal' : '/admin'
   const dashboardLabel = isClient ? 'My Portal' : 'Dashboard'
+  const requiresFullReload = crossesAuthEntrance({
+    fromPathname: location.pathname,
+    toPathname: dashboardHref,
+    sharedStaffLoginFlag: import.meta.env.VITE_STAFF_SHARED_LOGIN_ENABLED,
+  })
 
   if (mobile) {
     return (
@@ -38,6 +45,13 @@ function AuthSection({ mobile = false }: { mobile?: boolean }) {
             <span className="mt-2 px-4 py-3 rounded-lg text-base font-medium text-gray-300 bg-gray-50 min-h-[44px] flex items-center animate-pulse">
               Loading…
             </span>
+          ) : requiresFullReload ? (
+            <a
+              href={dashboardHref}
+              className="mt-2 px-4 py-3 rounded-lg text-base font-medium text-primary bg-secondary min-h-[44px] flex items-center"
+            >
+              {dashboardLabel}
+            </a>
           ) : (
             <Link
               to={dashboardHref}
@@ -65,6 +79,13 @@ function AuthSection({ mobile = false }: { mobile?: boolean }) {
           <span className="h-full inline-flex items-center text-sm font-medium text-gray-300 animate-pulse">
             Loading…
           </span>
+        ) : requiresFullReload ? (
+          <a
+            href={dashboardHref}
+            className="h-full inline-flex items-center text-sm font-medium text-gray-600 hover:text-primary transition-colors"
+          >
+            {dashboardLabel}
+          </a>
         ) : (
           <Link
             to={dashboardHref}

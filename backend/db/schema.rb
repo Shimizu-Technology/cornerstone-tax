@@ -629,7 +629,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_010000) do
     t.index ["terminated_by_id"], name: "index_users_on_terminated_by_id"
     t.check_constraint "(payroll_clerk_id IS NULL) = (payroll_issuer IS NULL)", name: "check_users_payroll_identity_pair"
     t.check_constraint "employment_status::text = ANY (ARRAY['active'::character varying, 'terminated'::character varying]::text[])", name: "check_valid_employment_status"
-    t.check_constraint "payroll_clerk_id IS NULL AND payroll_issuer IS NULL AND payroll_user_id IS NULL AND shared_staff_login_migrated_at IS NULL OR (role::text = ANY (ARRAY['admin'::character varying, 'employee'::character varying]::text[]))", name: "check_users_payroll_identity_staff_only"
+    t.check_constraint "payroll_clerk_id IS NULL AND payroll_issuer IS NULL AND payroll_user_id IS NULL AND shared_staff_login_migrated_at IS NULL OR role IS NOT NULL AND (role::text = ANY (ARRAY['admin'::character varying, 'employee'::character varying]::text[]))", name: "check_users_payroll_identity_staff_only"
     t.check_constraint "role::text = ANY (ARRAY['admin'::character varying::text, 'employee'::character varying::text, 'client'::character varying::text])", name: "check_valid_role"
   end
 

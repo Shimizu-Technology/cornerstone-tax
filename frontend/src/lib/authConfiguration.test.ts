@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  crossesAuthEntrance,
   isClerkConfigured,
   isProductionAuthUnavailable,
   isSharedStaffPath,
   resolveClerkRuntimeConfig,
+  resolveSafeStaffReturnUrl,
 } from './authConfiguration'
 
 describe('authentication deployment configuration', () => {
@@ -43,17 +45,73 @@ describe('authentication deployment configuration', () => {
     const taxKey = 'pk_live_dGF4LmNvcm5lcnN0b25lLmV4YW1wbGUk'
     const payrollKey = 'pk_live_cGF5cm9sbC5jb3JuZXJzdG9uZS5leGFtcGxlJA'
 
-    it('matches only /staff and /admin path boundaries', () => {
+    it('matches only /staff and /admin path boundaries case-insensitively', () => {
       expect(isSharedStaffPath('/staff')).toBe(true)
       expect(isSharedStaffPath('/staff/sign-in')).toBe(true)
       expect(isSharedStaffPath('/admin')).toBe(true)
       expect(isSharedStaffPath('/admin/users')).toBe(true)
+      expect(isSharedStaffPath('/ADMIN')).toBe(true)
+      expect(isSharedStaffPath('/ADMIN/returns/123')).toBe(true)
+      expect(isSharedStaffPath('/STAFF')).toBe(true)
+      expect(isSharedStaffPath('/STAFF/sign-in')).toBe(true)
 
       expect(isSharedStaffPath('/')).toBe(false)
       expect(isSharedStaffPath('/portal')).toBe(false)
       expect(isSharedStaffPath('/portal/returns')).toBe(false)
       expect(isSharedStaffPath('/staffing')).toBe(false)
       expect(isSharedStaffPath('/administrator')).toBe(false)
+    })
+
+    it('validates safe staff return URLs and falls back to /admin for invalid or external URLs', () => {
+      expect(resolveSafeStaffReturnUrl('/admin/returns/123?tab=documents#files')).toBe(
+        '/admin/returns/123?tab=documents#files',
+      )
+      expect(resolveSafeStaffReturnUrl('/ADMIN/clients?search=doe')).toBe('/ADMIN/clients?search=doe')
+      expect(resolveSafeStaffReturnUrl(null)).toBe('/admin')
+      expect(resolveSafeStaffReturnUrl('')).toBe('/admin')
+      expect(resolveSafeStaffReturnUrl('https://evil.example.com/admin')).toBe('/admin')
+      expect(resolveSafeStaffReturnUrl('//evil.example.com/admin')).toBe('/admin')
+      expect(resolveSafeStaffReturnUrl('/portal/returns')).toBe('/admin')
+      expect(resolveSafeStaffReturnUrl('/staff/sign-in')).toBe('/admin')
+      expect(resolveSafeStaffReturnUrl('javascript:alert(1)')).toBe('/admin')
+    })
+
+    it('detects cross-entrance navigation only when shared staff login is enabled', () => {
+      expect(
+        crossesAuthEntrance({
+          fromPathname: '/',
+          toPathname: '/admin',
+          sharedStaffLoginFlag: 'true',
+        }),
+      ).toBe(true)
+      expect(
+        crossesAuthEntrance({
+          fromPathname: '/admin/clients',
+          toPathname: '/',
+          sharedStaffLoginFlag: 'true',
+        }),
+      ).toBe(true)
+      expect(
+        crossesAuthEntrance({
+          fromPathname: '/',
+          toPathname: '/portal',
+          sharedStaffLoginFlag: 'true',
+        }),
+      ).toBe(false)
+      expect(
+        crossesAuthEntrance({
+          fromPathname: '/admin',
+          toPathname: '/admin/users',
+          sharedStaffLoginFlag: 'true',
+        }),
+      ).toBe(false)
+      expect(
+        crossesAuthEntrance({
+          fromPathname: '/',
+          toPathname: '/admin',
+          sharedStaffLoginFlag: 'false',
+        }),
+      ).toBe(false)
     })
 
     it('keeps all routes on the legacy Tax Clerk key when the feature flag is off', () => {

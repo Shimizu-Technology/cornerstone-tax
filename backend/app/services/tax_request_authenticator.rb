@@ -114,7 +114,7 @@ class TaxRequestAuthenticator
       legacy_issuer = ClerkAuth.configured_issuer
       payroll_issuer = PayrollStaffAuthClient.normalize_issuer(ENV["PAYROLL_CLERK_ISSUER"])
 
-      if payroll_issuer.present? && legacy_issuer.present? && payroll_issuer == legacy_issuer
+      if shared_staff_login_enabled? && payroll_issuer.present? && legacy_issuer.present? && payroll_issuer == legacy_issuer
         return failure(:service_unavailable, "invalid_issuer_configuration", "Tax and Payroll issuers must be distinct")
       end
 
@@ -127,8 +127,16 @@ class TaxRequestAuthenticator
         token_issuer = PayrollStaffAuthClient.normalize_issuer(unverified_payload["iss"])
         return failure(:unauthorized, "invalid_issuer", "Missing or invalid token issuer") if token_issuer.blank?
 
-        return :payroll if payroll_issuer.present? && token_issuer == payroll_issuer
-        return :legacy if legacy_issuer.present? && token_issuer == legacy_issuer
+        if shared_staff_login_enabled?
+          return :payroll if payroll_issuer.present? && token_issuer == payroll_issuer
+          return :legacy if legacy_issuer.present? && token_issuer == legacy_issuer
+        else
+          # When shared login is disabled, allow valid Tax tokens to reach ClerkAuth.verify
+          # even if PAYROLL_CLERK_ISSUER collides with CLERK_ISSUER during rollback, while
+          # still rejecting tokens from a distinct disabled Payroll issuer.
+          return :legacy if legacy_issuer.present? && token_issuer == legacy_issuer
+          return :payroll if payroll_issuer.present? && token_issuer == payroll_issuer
+        end
 
         return failure(:unauthorized, "invalid_issuer", "Unrecognized token issuer")
       end
@@ -156,12 +164,10 @@ class TaxRequestAuthenticator
         return failure(:forbidden, "shared_staff_login_disabled", "Shared staff sign-in is currently disabled.")
       end
 
-      if origin.present?
-        normalized_origin = PayrollStaffAuthClient.normalize_origin(origin)
-        allowed = allowed_payroll_origins
-        if normalized_origin.blank? || allowed.empty? || !allowed.include?(normalized_origin)
-          return failure(:forbidden, "origin_not_allowed", "Request origin is not allowed for shared staff access.")
-        end
+      normalized_origin = PayrollStaffAuthClient.normalize_origin(origin)
+      allowed = allowed_payroll_origins
+      if normalized_origin.blank? || allowed.empty? || !allowed.include?(normalized_origin)
+        return failure(:forbidden, "origin_not_allowed", "Request origin is not allowed for shared staff access.")
       end
 
       verification = PayrollStaffAuthClient.verify(token: token, origin: origin)
@@ -186,7 +192,7 @@ class TaxRequestAuthenticator
         return failure(:forbidden, "account_terminated", "This account has been terminated. Contact an administrator if you believe this is a mistake.")
       end
 
-      if user.role == "client"
+      unless %w[admin employee].include?(user.role)
         return failure(:forbidden, "tax_staff_role_required", "Shared staff access is only permitted for staff accounts.")
       end
 

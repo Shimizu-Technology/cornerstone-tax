@@ -189,6 +189,14 @@ class User < ApplicationRecord
       errors.add(:base, "Payroll shared staff identity can only be linked to staff accounts")
     end
 
+    if has_any_payroll_field && (clerk_id.blank? || clerk_id.start_with?("pending_"))
+      errors.add(:base, "Payroll shared staff identity requires a bound Tax clerk_id")
+    end
+
+    if payroll_issuer.present? && PayrollStaffAuthClient.normalize_issuer(payroll_issuer).nil?
+      errors.add(:payroll_issuer, "must be a valid http(s) URL")
+    end
+
     if payroll_clerk_id.present? && payroll_issuer.blank?
       errors.add(:payroll_issuer, "must be present when payroll_clerk_id is set")
     elsif payroll_issuer.present? && payroll_clerk_id.blank?

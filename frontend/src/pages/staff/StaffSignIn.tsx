@@ -1,14 +1,20 @@
 import { SignIn } from '@clerk/clerk-react'
-import { Navigate } from 'react-router-dom'
+import { Navigate, useSearchParams } from 'react-router-dom'
 import { useAuthContext } from '../../contexts/AuthContext'
 import AuthDenialScreen from '../../components/auth/AuthDenialScreen'
-import { isSharedStaffLoginFlagEnabled } from '../../lib/authConfiguration'
-
-const sharedStaffFlagEnabled = isSharedStaffLoginFlagEnabled(
-  import.meta.env.VITE_STAFF_SHARED_LOGIN_ENABLED,
-)
+import {
+  isSharedStaffLoginFlagEnabled,
+  resolveSafeStaffReturnUrl,
+} from '../../lib/authConfiguration'
 
 export default function StaffSignIn() {
+  const [searchParams] = useSearchParams()
+  const sharedStaffFlagEnabled = isSharedStaffLoginFlagEnabled(
+    import.meta.env.VITE_STAFF_SHARED_LOGIN_ENABLED,
+  )
+  const returnTo = resolveSafeStaffReturnUrl(
+    searchParams.get('return_to') ?? searchParams.get('redirect_url'),
+  )
   const {
     isClerkEnabled,
     isSignedIn,
@@ -21,7 +27,7 @@ export default function StaffSignIn() {
 
   // When the shared staff entrance is switched OFF (default), preserve existing /admin flow.
   if (!sharedStaffFlagEnabled) {
-    return <Navigate to="/admin" replace />
+    return <Navigate to={returnTo} replace />
   }
 
   if (!isClerkEnabled) {
@@ -34,7 +40,7 @@ export default function StaffSignIn() {
           </p>
           <a
             href="/"
-            className="mt-6 inline-block rounded-lg bg-white px-5 py-2.5 text-sm font-medium text-slate-950 hover:bg-slate-200 transition-colors"
+            className="mt-6 inline-flex items-center justify-center min-h-11 rounded-lg bg-white px-5 py-2.5 text-sm font-medium text-slate-950 hover:bg-slate-200 transition-colors"
           >
             Return to Home
           </a>
@@ -52,7 +58,7 @@ export default function StaffSignIn() {
   }
 
   if (isSignedIn && isStaff) {
-    return <Navigate to="/admin" replace />
+    return <Navigate to={returnTo} replace />
   }
 
   if (isSignedIn && !isStaff) {
@@ -74,7 +80,7 @@ export default function StaffSignIn() {
         <h1 className="text-2xl font-bold text-gray-900">Sign in with your Cornerstone Payroll account</h1>
         <p className="mt-2 text-sm text-gray-600">
           Authorized staff only. Clients should continue using the{' '}
-          <a href="/portal" className="text-primary font-medium hover:underline">
+          <a href="/portal" className="inline-flex items-center min-h-11 text-primary font-medium hover:underline">
             Client Portal
           </a>
           .
@@ -83,7 +89,8 @@ export default function StaffSignIn() {
       <SignIn
         routing="path"
         path="/staff/sign-in"
-        fallbackRedirectUrl="/admin"
+        fallbackRedirectUrl={returnTo}
+        forceRedirectUrl={returnTo}
       />
     </div>
   )

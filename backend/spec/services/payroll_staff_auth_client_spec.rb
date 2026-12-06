@@ -84,6 +84,23 @@ RSpec.describe PayrollStaffAuthClient do
     expect(result.code).to eq("verification_not_configured")
   end
 
+  it "rejects plain http:// PAYROLL_API_BASE_URL before opening any HTTP connection" do
+    ENV["PAYROLL_API_BASE_URL"] = "http://payroll-api.example.com"
+    expect(Net::HTTP).not_to receive(:new)
+
+    result = described_class.verify(token: "jwt-token")
+
+    expect(result).not_to be_authorized
+    expect(result.status).to eq(:service_unavailable)
+    expect(result.code).to eq("verification_not_configured")
+
+    ENV["PAYROLL_API_BASE_URL"] = "http://localhost:3000"
+    local_result = described_class.verify(token: "jwt-token")
+    expect(local_result).not_to be_authorized
+    expect(local_result.status).to eq(:service_unavailable)
+    expect(local_result.code).to eq("verification_not_configured")
+  end
+
   it "fails closed on network timeouts" do
     http = instance_double(Net::HTTP)
     allow(Net::HTTP).to receive(:new).and_return(http)

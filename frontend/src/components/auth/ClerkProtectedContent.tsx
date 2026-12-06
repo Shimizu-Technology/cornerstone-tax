@@ -1,6 +1,7 @@
 import { useAuth, useUser, RedirectToSignIn } from '@clerk/clerk-react'
-import { Navigate } from 'react-router-dom'
+import { Navigate, useLocation } from 'react-router-dom'
 import { useAuthContext } from '../../contexts/AuthContext'
+import { resolveSafeStaffReturnUrl } from '../../lib/authConfiguration'
 import AuthDenialScreen from './AuthDenialScreen'
 
 interface ClerkProtectedContentProps {
@@ -9,6 +10,7 @@ interface ClerkProtectedContentProps {
 }
 
 export default function ClerkProtectedContent({ children, requiredRole }: ClerkProtectedContentProps) {
+  const location = useLocation()
   const { isLoaded, isSignedIn } = useAuth()
   const { user: clerkUser } = useUser()
   const {
@@ -45,7 +47,14 @@ export default function ClerkProtectedContent({ children, requiredRole }: ClerkP
 
   if (authStatus === 'unauthenticated') {
     if (authEntrance === 'payroll_staff') {
-      return <Navigate to="/staff/sign-in" replace />
+      const requestedDestination = resolveSafeStaffReturnUrl(
+        `${location.pathname}${location.search}${location.hash}`,
+      )
+      const signInTarget =
+        requestedDestination === '/admin'
+          ? '/staff/sign-in'
+          : `/staff/sign-in?return_to=${encodeURIComponent(requestedDestination)}`
+      return <Navigate to={signInTarget} replace />
     }
     return <RedirectToSignIn signInForceRedirectUrl={window.location.href} />
   }
