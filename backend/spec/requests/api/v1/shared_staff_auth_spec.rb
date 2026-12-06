@@ -125,10 +125,20 @@ RSpec.describe "Shared Payroll staff entrance & issuer dispatch", type: :request
     end
   end
 
-  describe "issuer collision guard when enabled" do
+  describe "issuer configuration guards when enabled" do
     it "fails closed with 503 invalid_issuer_configuration when PAYROLL_CLERK_ISSUER equals CLERK_ISSUER" do
       ENV["PAYROLL_CLERK_ISSUER"] = tax_issuer
       token = jwt_with_issuer(tax_issuer, sub: "user_any")
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:service_unavailable)
+      expect(JSON.parse(response.body)["code"]).to eq("invalid_issuer_configuration")
+    end
+
+    it "fails closed with 503 invalid_issuer_configuration when CLERK_ISSUER cannot be resolved" do
+      ENV.delete("CLERK_ISSUER")
+      ENV["CLERK_JWKS_URL"] = "https://api.clerk.com/v1/jwks"
+      token = jwt_with_issuer(tax_issuer, sub: "user_client_any")
 
       post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{token}", "Origin" => allowed_origin }
       expect(response).to have_http_status(:service_unavailable)

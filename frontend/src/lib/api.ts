@@ -35,6 +35,9 @@ export const SHARED_AUTH_DENIAL_CODES = new Set([
   'tax_staff_link_mismatch',
   'tax_staff_link_missing',
   'shared_staff_login_disabled',
+  'payroll_account_unbound',
+  'staging_tester_required',
+  'access_denied',
 ]);
 
 export interface AuthDenialEvent {

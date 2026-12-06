@@ -154,4 +154,128 @@ describe('Mid-session shared-auth revocation', () => {
     expect(screen.getByText('Protected Staff Workspace')).toBeInTheDocument()
     expect(authMeCalls).toBe(1)
   })
+
+  it('transitions immediately to AuthDenialScreen when a protected API call returns 403 shared_staff_login_disabled', async () => {
+    let disabled = false
+    let authMeCalls = 0
+
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v1/auth/me')) {
+        authMeCalls += 1
+        if (disabled) {
+          return jsonResponse(403, {
+            code: 'shared_staff_login_disabled',
+            error: 'Shared staff sign-in is currently disabled.',
+          })
+        }
+        return jsonResponse(200, {
+          user: {
+            id: 3,
+            email: 'staff@example.com',
+            first_name: 'Alex',
+            last_name: 'Staff',
+            full_name: 'Alex Staff',
+            role: 'admin',
+            is_admin: true,
+            is_staff: true,
+            is_client: false,
+            employment_status: 'active',
+            client_id: null,
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        })
+      }
+
+      return jsonResponse(403, {
+        code: 'shared_staff_login_disabled',
+        error: 'Shared staff sign-in is currently disabled.',
+      })
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/admin']}>
+        <AuthProvider isClerkEnabled authEntrance="payroll_staff">
+          <ClerkProtectedContent requiredRole="staff">
+            <div>Protected Admin Workspace</div>
+          </ClerkProtectedContent>
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('Protected Admin Workspace')).toBeInTheDocument()
+    expect(authMeCalls).toBe(1)
+
+    disabled = true
+    const result = await api.getServiceTypes()
+    expect(result.status).toBe(403)
+    expect(result.code).toBe('shared_staff_login_disabled')
+
+    await waitFor(() => {
+      expect(screen.getByText('Shared staff sign-in is currently disabled.')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Protected Admin Workspace')).not.toBeInTheDocument()
+    expect(authMeCalls).toBe(2)
+  })
+
+  it('transitions immediately to AuthDenialScreen with explicit guidance for staging_tester_required', async () => {
+    let blocked = false
+    let authMeCalls = 0
+
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v1/auth/me')) {
+        authMeCalls += 1
+        if (blocked) {
+          return jsonResponse(403, {
+            code: 'staging_tester_required',
+            error: 'Staging staff access is restricted to approved testers.',
+          })
+        }
+        return jsonResponse(200, {
+          user: {
+            id: 4,
+            email: 'staff@example.com',
+            first_name: 'Alex',
+            last_name: 'Staff',
+            full_name: 'Alex Staff',
+            role: 'employee',
+            is_admin: false,
+            is_staff: true,
+            is_client: false,
+            employment_status: 'active',
+            client_id: null,
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        })
+      }
+
+      return jsonResponse(403, {
+        code: 'staging_tester_required',
+        error: 'Staging staff access is restricted to approved testers.',
+      })
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/admin']}>
+        <AuthProvider isClerkEnabled authEntrance="payroll_staff">
+          <ClerkProtectedContent requiredRole="staff">
+            <div>Protected Staging Workspace</div>
+          </ClerkProtectedContent>
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('Protected Staging Workspace')).toBeInTheDocument()
+    expect(authMeCalls).toBe(1)
+
+    blocked = true
+    const result = await api.getServiceTypes()
+    expect(result.status).toBe(403)
+    expect(result.code).toBe('staging_tester_required')
+
+    await waitFor(() => {
+      expect(screen.getByText('Staging access restricted')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Protected Staging Workspace')).not.toBeInTheDocument()
+    expect(authMeCalls).toBe(2)
+  })
 })

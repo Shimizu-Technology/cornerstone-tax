@@ -57,6 +57,27 @@ function getDenialGuidance(code: string | null, message: string | null): DenialG
           message ||
           'Your account or session is no longer active. Sign out and contact an administrator if you need access restored.',
       }
+    case 'payroll_account_unbound':
+      return {
+        title: 'Payroll account not linked',
+        description:
+          message ||
+          'Your Cornerstone Payroll account is not linked to an active login. Sign in to Cornerstone Payroll first or contact an administrator for help.',
+      }
+    case 'staging_tester_required':
+      return {
+        title: 'Staging access restricted',
+        description:
+          message ||
+          'Staging staff access is restricted to approved testers. Contact an administrator if you need staging access.',
+      }
+    case 'access_denied':
+      return {
+        title: 'Access Denied',
+        description:
+          message ||
+          'Your Cornerstone Payroll staff authorization was denied. Contact an administrator if you believe this is a mistake.',
+      }
     case 'payroll_verification_unavailable':
     case 'verification_not_configured':
     case 'auth_verification_failed':

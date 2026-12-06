@@ -304,9 +304,14 @@ Click **Deploy site**. Netlify will:
 To prevent redirect loops for fenced staff accounts, always toggle the frontend and backend shared-login flags in the following order:
 
 - **Rollout (enabling):**
-  1. Ensure `VITE_PAYROLL_CLERK_PUBLISHABLE_KEY` and all backend `PAYROLL_*` / `TAX_STAFF_AUTH_SHARED_SECRET` variables are configured.
-  2. Set `VITE_STAFF_SHARED_LOGIN_ENABLED=true` on Netlify and finish deploying the frontend **before** enabling the backend flag.
-  3. Set `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=true` on Render and deploy the backend.
+  1. Ensure `VITE_PAYROLL_CLERK_PUBLISHABLE_KEY` and all backend `PAYROLL_*` / `TAX_STAFF_AUTH_SHARED_SECRET` variables are configured, and confirm `CLERK_ISSUER` resolves (explicitly set or derivable from `CLERK_JWKS_URL`).
+  2. Complete the **Payroll side** prerequisites before enabling the frontend flag:
+     - `TAX_STAFF_ALLOWED_ORIGINS` on Payroll includes the Tax frontend origin.
+     - Matching `TAX_STAFF_AUTH_SHARED_SECRET` is set on both Payroll and Tax.
+     - Organization `tax_staff_shared_login_enabled` is enabled via the audited Payroll settings endpoint.
+     - An active `TaxStaffAccessGrant` exists for each authorized staff user.
+  3. Set `VITE_STAFF_SHARED_LOGIN_ENABLED=true` on Netlify and finish deploying the frontend **before** enabling the backend flag.
+  4. Set `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=true` on Render and deploy the backend.
 - **Rollback (disabling):**
   1. Set `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=false` on Render first so legacy Tax staff tokens are accepted again.
   2. Set `VITE_STAFF_SHARED_LOGIN_ENABLED=false` on Netlify and redeploy the frontend.

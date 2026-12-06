@@ -111,8 +111,14 @@ class TaxRequestAuthenticator
       legacy_issuer = ClerkAuth.configured_issuer
       payroll_issuer = IssuerUrl.normalize_issuer(ENV["PAYROLL_CLERK_ISSUER"])
 
-      if shared_staff_login_enabled? && payroll_issuer.present? && legacy_issuer.present? && payroll_issuer == legacy_issuer
-        return failure(:service_unavailable, "invalid_issuer_configuration", "Tax and Payroll issuers must be distinct")
+      if shared_staff_login_enabled?
+        if legacy_issuer.blank?
+          return failure(:service_unavailable, "invalid_issuer_configuration", "Tax Clerk issuer must be configured")
+        end
+
+        if payroll_issuer.present? && payroll_issuer == legacy_issuer
+          return failure(:service_unavailable, "invalid_issuer_configuration", "Tax and Payroll issuers must be distinct")
+        end
       end
 
       if Rails.env.test? && token.start_with?("test_token_")

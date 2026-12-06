@@ -23,6 +23,7 @@ class PayrollStaffAuthClient
 
   KNOWN_UNAUTHORIZED_CODES = %w[
     invalid_token
+    invalid_identity
     invalid_issuer
     session_revoked
     session_predates_reactivation
@@ -69,8 +70,9 @@ class PayrollStaffAuthClient
   end
 
   class << self
-    def verify(token:, origin: nil)
+    def verify(token:, origin:)
       return deny(:unauthorized, "invalid_token", DENIAL_MESSAGES.fetch("invalid_token")) if token.blank?
+      return deny(:forbidden, "origin_required", DENIAL_MESSAGES.fetch("origin_required")) if origin.blank?
 
       base_url = ENV["PAYROLL_API_BASE_URL"].to_s.strip.sub(%r{/+\z}, "")
       shared_secret = ENV["TAX_STAFF_AUTH_SHARED_SECRET"].to_s
@@ -88,8 +90,7 @@ class PayrollStaffAuthClient
       response = post_verify(verify_uri, shared_secret: shared_secret, token: token, origin: origin)
       parse_and_validate_response(response, expected_issuer: expected_issuer)
     rescue Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout, Timeout::Error, SocketError,
-           Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::EHOSTUNREACH, Errno::ETIMEDOUT,
-           Errno::ENETUNREACH, Net::HTTPBadResponse, OpenSSL::SSL::SSLError, EOFError, IOError => e
+           SystemCallError, Net::HTTPBadResponse, OpenSSL::SSL::SSLError, EOFError, IOError => e
       Rails.logger.warn("PayrollStaffAuthClient network error: #{e.class}")
       deny(:service_unavailable, "payroll_verification_unavailable", GENERIC_UNAVAILABLE_MESSAGE)
     end
@@ -121,8 +122,7 @@ class PayrollStaffAuthClient
       request["Accept"] = "application/json"
       request["X-Shared-Secret"] = shared_secret
 
-      payload = { token: token }
-      payload[:origin] = origin if origin.present?
+      payload = { token: token, origin: origin }
       request.body = JSON.generate(payload)
 
       http.request(request)
@@ -153,18 +153,20 @@ class PayrollStaffAuthClient
       case http_code
       when 401
         if KNOWN_UNAUTHORIZED_CODES.include?(raw_code)
-          deny(:unauthorized, raw_code, DENIAL_MESSAGES.fetch(raw_code))
+          mapped_code = raw_code == "invalid_identity" ? "invalid_token" : raw_code
+          deny(:unauthorized, mapped_code, DENIAL_MESSAGES.fetch(mapped_code))
         else
           deny(:service_unavailable, "verification_not_configured", GENERIC_CONFIG_ERROR_MESSAGE)
         end
       when 403
-        if DENIAL_MESSAGES.key?(raw_code)
-          deny(:forbidden, raw_code, DENIAL_MESSAGES.fetch(raw_code))
+        mapped_code = raw_code == "feature_disabled" ? "shared_staff_login_disabled" : raw_code
+        if DENIAL_MESSAGES.key?(mapped_code)
+          deny(:forbidden, mapped_code, DENIAL_MESSAGES.fetch(mapped_code))
         else
           deny(:forbidden, "access_denied", GENERIC_DENIAL_MESSAGE)
         end
       else
-        if raw_code == "payroll_verification_unavailable"
+        if %w[payroll_verification_unavailable verification_unavailable].include?(raw_code)
           deny(:service_unavailable, "payroll_verification_unavailable", GENERIC_UNAVAILABLE_MESSAGE)
         else
           deny(:service_unavailable, "verification_not_configured", GENERIC_CONFIG_ERROR_MESSAGE)
