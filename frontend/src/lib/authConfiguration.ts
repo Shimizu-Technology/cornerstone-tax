@@ -207,29 +207,80 @@ function isStaffEntrancePath(pathname: string): boolean {
   return normalized === '/staff' || normalized.startsWith('/staff/')
 }
 
+function isStaffSignInSubstepPath(pathname: string): boolean {
+  const normalized = pathname.trim().toLowerCase().replace(/\/+$/, '')
+  return isStaffEntrancePath(normalized) && normalized !== '/staff' && normalized !== '/staff/sign-in'
+}
+
 function resolveStaffEntranceReturnTo({
   pathname,
   search,
   hash,
+  useStoredReturnTo = false,
 }: {
   pathname: string
   search: string
   hash: string
+  /** Queryless sign-in substeps (e.g. /staff/sign-in/factor-two) recover the saved destination. */
+  useStoredReturnTo?: boolean
 }): string {
   if (isStaffEntrancePath(pathname)) {
     const params = new URLSearchParams(search)
     const rawParam = params.get('return_to') ?? params.get('redirect_url')
+    if (rawParam === null && useStoredReturnTo && isStaffSignInSubstepPath(pathname)) {
+      return readSafeStaffReturnUrl()
+    }
     return resolveSafeStaffReturnUrl(appendNonClerkHash(rawParam, hash))
   }
-  return resolveSafeStaffReturnUrl(`${pathname}${search}${hash}`)
+  return resolveSafeStaffReturnUrl(appendNonClerkHash(`${pathname}${search}`, hash))
+}
+
+export interface SplitOrigins {
+  staffOrigin: string
+  clientOrigin: string
+}
+
+/**
+ * Split-origin mode needs BOTH origins valid and distinct. Anything partial or equal means
+ * "split origins off" so every consumer behaves the same way (and flag-off stays unchanged).
+ * When the page itself is served over https, a configured http: origin is rejected: Netlify
+ * upgrades http to https, so an http: staff origin would never match window.location.origin
+ * and the page would redirect to itself forever.
+ */
+export function resolveSplitOrigins(
+  config: Pick<CrossOriginConfig, 'currentOrigin' | 'staffOrigin' | 'clientOrigin'>,
+): SplitOrigins | null {
+  const staffOrigin = normalizeOrigin(config.staffOrigin)
+  const clientOrigin = normalizeOrigin(config.clientOrigin)
+  if (!staffOrigin || !clientOrigin || staffOrigin === clientOrigin) return null
+  if (
+    config.currentOrigin.startsWith('https:') &&
+    (staffOrigin.startsWith('http:') || clientOrigin.startsWith('http:'))
+  ) {
+    return null
+  }
+  return { staffOrigin, clientOrigin }
+}
+
+/** Origins Clerk may hand off to after sign-out; undefined (prop omitted) unless split origins are active. */
+export function resolveAllowedRedirectOrigins(
+  config: CrossOriginConfig = readCrossOriginConfig(),
+): string[] | undefined {
+  const split = resolveSplitOrigins(config)
+  return split ? [split.staffOrigin, split.clientOrigin] : undefined
+}
+
+/** True for absolute http(s) URLs, which leave the current origin. */
+export function isAbsoluteHttpUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url)
 }
 
 /**
  * Production isolates the two Clerk instances by host: shared staff routes (/staff/*, /admin/*)
  * run on the staff origin (Payroll Clerk) and everything else on the client origin (Tax Clerk).
  * Returns the absolute URL the browser must move to BEFORE any Clerk provider mounts, or null
- * to keep the current page. Always null when VITE_STAFF_SHARED_LOGIN_ORIGIN is unset/invalid
- * or equals the client origin (same-origin dev/test and today's production).
+ * to keep the current page. Always null unless BOTH VITE_STAFF_SHARED_LOGIN_ORIGIN and
+ * VITE_TAX_CLIENT_ORIGIN are valid and distinct (same-origin dev/test and today's production).
  */
 export function resolveCrossOriginRedirect({
   currentOrigin,
@@ -240,9 +291,13 @@ export function resolveCrossOriginRedirect({
   staffOrigin: rawStaffOrigin,
   clientOrigin: rawClientOrigin,
 }: CrossOriginConfig & { pathname: string; search: string; hash: string }): string | null {
-  const staffOrigin = normalizeOrigin(rawStaffOrigin)
-  const clientOrigin = normalizeOrigin(rawClientOrigin)
-  if (!staffOrigin || staffOrigin === clientOrigin) return null
+  const split = resolveSplitOrigins({
+    currentOrigin,
+    staffOrigin: rawStaffOrigin,
+    clientOrigin: rawClientOrigin,
+  })
+  if (!split) return null
+  const { staffOrigin, clientOrigin } = split
 
   const onStaffOrigin = currentOrigin === staffOrigin
 
@@ -253,15 +308,15 @@ export function resolveCrossOriginRedirect({
     }
     if (onStaffOrigin && !isSharedStaffPath(pathname)) {
       if (pathname === '/') return `${staffOrigin}/staff/sign-in`
-      if (clientOrigin) return `${clientOrigin}${pathname}${search}${hash}`
+      return `${clientOrigin}${pathname}${search}${hash}`
     }
     return null
   }
 
   // Rollback: the staff host is no longer served; send everything back to the client host.
-  if (onStaffOrigin && clientOrigin) {
+  if (onStaffOrigin) {
     if (isStaffEntrancePath(pathname)) {
-      return `${clientOrigin}${resolveStaffEntranceReturnTo({ pathname, search, hash })}`
+      return `${clientOrigin}${resolveStaffEntranceReturnTo({ pathname, search, hash, useStoredReturnTo: true })}`
     }
     return `${clientOrigin}${pathname}${search}${hash}`
   }
@@ -273,10 +328,9 @@ export function resolveClientHomeUrl(
   path = '/',
   config: CrossOriginConfig = readCrossOriginConfig(),
 ): string {
-  const staffOrigin = normalizeOrigin(config.staffOrigin)
-  const clientOrigin = normalizeOrigin(config.clientOrigin)
-  if (staffOrigin && clientOrigin && staffOrigin !== clientOrigin && config.currentOrigin === staffOrigin) {
-    return `${clientOrigin}${path}`
+  const split = resolveSplitOrigins(config)
+  if (split && config.currentOrigin === split.staffOrigin) {
+    return `${split.clientOrigin}${path}`
   }
   return path
 }
@@ -291,15 +345,13 @@ export function resolveStaffSignInTargetUrl(
   config: CrossOriginConfig = readCrossOriginConfig(),
 ): string {
   const relative = buildStaffSignInUrl(rawReturnTo)
-  const staffOrigin = normalizeOrigin(config.staffOrigin)
-  const clientOrigin = normalizeOrigin(config.clientOrigin)
+  const split = resolveSplitOrigins(config)
   if (
+    split &&
     isSharedStaffLoginFlagEnabled(config.sharedStaffLoginFlag) &&
-    staffOrigin &&
-    staffOrigin !== clientOrigin &&
-    config.currentOrigin !== staffOrigin
+    config.currentOrigin !== split.staffOrigin
   ) {
-    return `${staffOrigin}${relative}`
+    return `${split.staffOrigin}${relative}`
   }
   return relative
 }

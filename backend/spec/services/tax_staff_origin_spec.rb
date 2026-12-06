@@ -29,9 +29,31 @@ RSpec.describe TaxStaffOrigin do
       end
     end
 
+    it "rejects a doubled trailing slash instead of silently accepting it, and keeps the next valid entry" do
+      with_env(base_env.merge("PAYROLL_STAFF_ALLOWED_ORIGINS" => "https://retired.example.com//,https://staff.example.com")) do
+        expect(described_class.staff_allowed_origins).to eq(%w[https://staff.example.com])
+        expect(described_class.staff_frontend_url).to eq("https://staff.example.com")
+        expect(TaxRequestAuthenticator.allowed_payroll_origins).to eq(%w[https://staff.example.com])
+      end
+    end
+
     it "is empty when unset" do
       with_env("PAYROLL_STAFF_ALLOWED_ORIGINS" => nil) do
         expect(described_class.staff_allowed_origins).to eq([])
+      end
+    end
+  end
+
+  describe "TaxRequestAuthenticator parity" do
+    it "normalizes PAYROLL_STAFF_ALLOWED_ORIGINS exactly like the CORS allow-list (no // or trailing-slash drift)" do
+      raw = " https://Staff.Example.com//, https://staff.example.com/ , *, https://second.example.com "
+
+      with_env(base_env.merge("PAYROLL_STAFF_ALLOWED_ORIGINS" => raw)) do
+        expect(TaxRequestAuthenticator.allowed_payroll_origins).to eq(described_class.staff_allowed_origins)
+        expect(TaxRequestAuthenticator.allowed_payroll_origins).to eq(
+          %w[https://staff.example.com https://second.example.com]
+        )
+        expect(TaxRequestAuthenticator.shared_staff_login_enabled?).to eq(described_class.shared_staff_login_enabled?)
       end
     end
   end

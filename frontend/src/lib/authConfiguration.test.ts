@@ -9,6 +9,8 @@ import {
   isSharedStaffPath,
   normalizeOrigin,
   readSafeStaffReturnUrl,
+  resolveAllowedRedirectOrigins,
+  resolveSplitOrigins,
   resolveClientHomeUrl,
   resolveClientPortalUrl,
   resolveCrossOriginRedirect,
@@ -337,8 +339,29 @@ describe('split staff/client origins', () => {
       expect(redirect({ currentOrigin: staffOrigin, pathname: '/contact' })).toBe(`${clientOrigin}/contact`)
     })
 
-    it('does not bounce non-root public routes when no client origin is configured', () => {
+    it('does not redirect at all when no client origin is configured (partial config)', () => {
       expect(redirect({ currentOrigin: staffOrigin, pathname: '/portal', clientOrigin: undefined })).toBeNull()
+      expect(redirect({ currentOrigin: staffOrigin, pathname: '/', clientOrigin: undefined })).toBeNull()
+      expect(redirect({ currentOrigin: clientOrigin, pathname: '/admin', clientOrigin: undefined })).toBeNull()
+    })
+
+    it('does not redirect at all when no staff origin is configured (partial config)', () => {
+      expect(redirect({ currentOrigin: clientOrigin, pathname: '/admin', staffOrigin: undefined })).toBeNull()
+      expect(redirect({ currentOrigin: staffOrigin, pathname: '/portal', staffOrigin: undefined })).toBeNull()
+    })
+
+    it('strips Clerk-internal hashes from /admin bookmarks too', () => {
+      expect(
+        redirect({
+          currentOrigin: clientOrigin,
+          pathname: '/admin/time',
+          search: '?x=1',
+          hash: '#__clerk_ticket=abc',
+        }),
+      ).toBe(`${staffOrigin}/staff/sign-in?return_to=${encodeURIComponent('/admin/time?x=1')}`)
+      expect(
+        redirect({ currentOrigin: clientOrigin, pathname: '/admin/time', search: '', hash: '#notes' }),
+      ).toBe(`${staffOrigin}/staff/sign-in?return_to=${encodeURIComponent('/admin/time#notes')}`)
     })
 
     it('keeps staff routes on the staff origin and client routes on the client origin', () => {
@@ -374,6 +397,40 @@ describe('split staff/client origins', () => {
           search: '?return_to=https%3A%2F%2Fevil.example.com',
         }),
       ).toBe(`${clientOrigin}/admin`)
+    })
+
+    it('recovers the saved return_to for queryless sign-in substeps, but a fresh /staff/sign-in still defaults to /admin', () => {
+      try {
+        saveSafeStaffReturnUrl('/admin/time?date=2026-12-06')
+        expect(
+          redirect({ ...off, currentOrigin: staffOrigin, pathname: '/staff/sign-in/factor-two' }),
+        ).toBe(`${clientOrigin}/admin/time?date=2026-12-06`)
+        expect(
+          redirect({ ...off, currentOrigin: staffOrigin, pathname: '/staff/sign-in/factor-two/' }),
+        ).toBe(`${clientOrigin}/admin/time?date=2026-12-06`)
+        // An explicit return_to on the substep wins over storage.
+        expect(
+          redirect({
+            ...off,
+            currentOrigin: staffOrigin,
+            pathname: '/staff/sign-in/factor-two',
+            search: '?return_to=%2Fadmin%2Freturns',
+          }),
+        ).toBe(`${clientOrigin}/admin/returns`)
+        // The bare entrance does not read storage.
+        expect(redirect({ ...off, currentOrigin: staffOrigin, pathname: '/staff/sign-in' })).toBe(
+          `${clientOrigin}/admin`,
+        )
+        expect(redirect({ ...off, currentOrigin: staffOrigin, pathname: '/staff' })).toBe(`${clientOrigin}/admin`)
+
+        // Unsafe stored values fall back to /admin.
+        window.sessionStorage.setItem('cst_staff_return_to', 'https://evil.example.com')
+        expect(
+          redirect({ ...off, currentOrigin: staffOrigin, pathname: '/staff/sign-in/factor-two' }),
+        ).toBe(`${clientOrigin}/admin`)
+      } finally {
+        clearSafeStaffReturnUrl()
+      }
     })
 
     it('preserves /admin bookmarks, /, and /portal on the client origin', () => {
@@ -440,6 +497,60 @@ describe('split staff/client origins', () => {
     })
   })
 
+  describe('http/https scheme mismatch (Netlify upgrades http to https)', () => {
+    const httpStaff = 'http://tax.shimizu-technology.com'
+
+    it('never redirects to an http: staff origin whose host is the https page we are already on', () => {
+      for (const pathname of ['/', '/admin', '/admin/time', '/staff/sign-in', '/portal']) {
+        for (const flag of ['true', 'false']) {
+          expect(
+            redirect({
+              currentOrigin: 'https://tax.shimizu-technology.com',
+              staffOrigin: httpStaff,
+              pathname,
+              sharedStaffLoginFlag: flag,
+            }),
+          ).toBeNull()
+        }
+      }
+    })
+
+    it('rejects an http: client origin on an https page as well', () => {
+      expect(
+        redirect({
+          currentOrigin: staffOrigin,
+          clientOrigin: 'http://cornerstone-accounting.tax',
+          pathname: '/portal',
+        }),
+      ).toBeNull()
+    })
+
+    it('still allows http split origins on an http page (local dev)', () => {
+      expect(
+        redirect({
+          currentOrigin: 'http://localhost:5173',
+          staffOrigin: 'http://localhost:5174',
+          clientOrigin: 'http://localhost:5173',
+          pathname: '/admin',
+        }),
+      ).toBe('http://localhost:5174/staff/sign-in')
+    })
+
+    it('treats the link helpers and allowed origins as split-off for a scheme mismatch', () => {
+      const mismatched = {
+        currentOrigin: 'https://tax.shimizu-technology.com',
+        sharedStaffLoginFlag: 'true',
+        staffOrigin: httpStaff,
+        clientOrigin,
+      }
+      expect(resolveClientHomeUrl('/', mismatched)).toBe('/')
+      expect(resolveStaffSignInTargetUrl('/admin/time', { ...mismatched, currentOrigin: clientOrigin })).toBe(
+        buildStaffSignInUrl('/admin/time'),
+      )
+      expect(resolveAllowedRedirectOrigins(mismatched)).toBeUndefined()
+    })
+  })
+
   describe('same-origin and unset configuration (unchanged behavior)', () => {
     it.each([
       ['unset', undefined, undefined],
@@ -447,6 +558,9 @@ describe('split staff/client origins', () => {
       ['staff origin with a path', `${staffOrigin}/staff`, clientOrigin],
       ['staff origin equal to client origin', clientOrigin, clientOrigin],
       ['staff origin equal to client origin (trailing slash)', `${clientOrigin}/`, clientOrigin],
+      ['staff origin only (client unset)', staffOrigin, undefined],
+      ['client origin only (staff unset)', undefined, clientOrigin],
+      ['staff origin set, client invalid', staffOrigin, 'not-a-url'],
     ])('returns null for %s', (_label, staff, client) => {
       for (const flag of ['true', 'false', undefined]) {
         for (const pathname of ['/', '/portal', '/staff/sign-in', '/admin/time']) {
@@ -496,6 +610,15 @@ describe('split staff/client origins', () => {
       expect(resolveStaffSignInTargetUrl(null, config())).toBe(`${staffOrigin}/staff/sign-in`)
     })
 
+    it('keeps every helper relative when only one of the two origins is configured', () => {
+      const staffOnly = config({ clientOrigin: undefined })
+      const clientOnly = config({ staffOrigin: undefined })
+      expect(resolveStaffSignInTargetUrl('/admin/time', staffOnly)).toBe(buildStaffSignInUrl('/admin/time'))
+      expect(resolveStaffSignInTargetUrl('/admin/time', clientOnly)).toBe(buildStaffSignInUrl('/admin/time'))
+      expect(resolveClientHomeUrl('/', { ...staffOnly, currentOrigin: staffOrigin })).toBe('/')
+      expect(resolveClientHomeUrl('/', { ...clientOnly, currentOrigin: staffOrigin })).toBe('/')
+    })
+
     it('keeps the staff sign-in link relative on the staff origin, flag-off, unset, or same-origin', () => {
       expect(resolveStaffSignInTargetUrl('/admin/time', config({ currentOrigin: staffOrigin }))).toBe(
         buildStaffSignInUrl('/admin/time'),
@@ -510,5 +633,30 @@ describe('split staff/client origins', () => {
         buildStaffSignInUrl('/admin/time'),
       )
     })
+  })
+})
+
+describe('resolveSplitOrigins / resolveAllowedRedirectOrigins', () => {
+  const staffOrigin = 'https://tax.shimizu-technology.com'
+  const clientOrigin = 'https://cornerstone-accounting.tax'
+  const base = { currentOrigin: clientOrigin, staffOrigin, clientOrigin }
+
+  it('returns both normalized origins only when both are valid and distinct', () => {
+    expect(resolveSplitOrigins({ ...base, staffOrigin: `${staffOrigin}/` })).toEqual({ staffOrigin, clientOrigin })
+    expect(resolveAllowedRedirectOrigins({ ...base, sharedStaffLoginFlag: 'true' })).toEqual([
+      staffOrigin,
+      clientOrigin,
+    ])
+  })
+
+  it.each([
+    ['staff unset', undefined, clientOrigin],
+    ['client unset', staffOrigin, undefined],
+    ['equal', clientOrigin, clientOrigin],
+    ['invalid staff', 'nope', clientOrigin],
+  ])('omits allowedRedirectOrigins when %s so flag-off ClerkProvider is unchanged', (_l, staff, client) => {
+    const cfg = { currentOrigin: clientOrigin, sharedStaffLoginFlag: 'true', staffOrigin: staff, clientOrigin: client }
+    expect(resolveSplitOrigins(cfg)).toBeNull()
+    expect(resolveAllowedRedirectOrigins(cfg)).toBeUndefined()
   })
 })

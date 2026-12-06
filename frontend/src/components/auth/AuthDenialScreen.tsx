@@ -2,6 +2,7 @@ import { useClerk, useUser } from '@clerk/clerk-react'
 import { useAuthContext } from '../../contexts/AuthContext'
 import {
   clearSafeStaffReturnUrl,
+  isAbsoluteHttpUrl,
   resolveClientHomeUrl,
   resolveStaffSignInTargetUrl,
 } from '../../lib/authConfiguration'
@@ -135,6 +136,14 @@ export default function AuthDenialScreen({ code, message, returnTo, onRetry }: A
 
   const handleSignOut = () => {
     clearSafeStaffReturnUrl()
+    if (isAbsoluteHttpUrl(signOutRedirectUrl)) {
+      // Cross-host hand-off (Tax Clerk session -> staff host): navigate ourselves once Clerk has
+      // cleared the session rather than relying on Clerk's redirectUrl origin allow-list.
+      void signOut(() => {
+        window.location.assign(signOutRedirectUrl)
+      })
+      return
+    }
     void signOut({ redirectUrl: signOutRedirectUrl })
   }
 

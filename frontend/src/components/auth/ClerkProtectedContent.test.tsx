@@ -194,8 +194,24 @@ describe('ClerkProtectedContent', () => {
       const expected = `${staffOrigin}/staff/sign-in?return_to=${encodeURIComponent('/admin/time')}`
       expect(screen.getByRole('link', { name: 'Go to Staff Sign-In' })).toHaveAttribute('href', expected)
 
-      fireEvent.click(screen.getByRole('button', { name: 'Sign Out' }))
-      expect(authMocks.signOut).toHaveBeenCalledWith({ redirectUrl: expected })
+      // Cross-host hand-off goes through Clerk's post-sign-out callback, not redirectUrl.
+      const assign = vi.fn()
+      const originalLocation = window.location
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: { ...originalLocation, origin: originalLocation.origin, assign },
+      })
+      try {
+        fireEvent.click(screen.getByRole('button', { name: 'Sign Out' }))
+        expect(authMocks.signOut).toHaveBeenCalledTimes(1)
+        const [arg] = authMocks.signOut.mock.calls[0]
+        expect(typeof arg).toBe('function')
+        expect(assign).not.toHaveBeenCalled()
+        arg()
+        expect(assign).toHaveBeenCalledWith(expected)
+      } finally {
+        Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+      }
       expect(screen.getByRole('link', { name: 'Return to Home' })).toHaveAttribute('href', '/')
     })
 

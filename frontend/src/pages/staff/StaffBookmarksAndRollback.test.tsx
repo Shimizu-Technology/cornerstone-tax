@@ -392,6 +392,16 @@ describe('Staff bookmarks, safe return_to, legacy fence, and rollback behavior',
       )
     })
 
+    it('links "Return to Home" back to the client origin when staff sign-in is not configured', () => {
+      vi.stubEnv('VITE_STAFF_SHARED_LOGIN_ORIGIN', window.location.origin)
+      vi.stubEnv('VITE_TAX_CLIENT_ORIGIN', clientOrigin)
+      authMocks.isClerkEnabled = false
+
+      renderStaffRoutes('/staff/sign-in')
+
+      expect(screen.getByRole('link', { name: 'Return to Home' })).toHaveAttribute('href', `${clientOrigin}/`)
+    })
+
     it('keeps the "Client Portal" link relative when the split origins are unset', () => {
       renderStaffRoutes('/staff/sign-in')
 

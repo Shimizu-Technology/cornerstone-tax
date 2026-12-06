@@ -7,6 +7,7 @@ import App from './App.tsx'
 import { AuthProvider } from './contexts/AuthContext'
 import {
   readCrossOriginConfig,
+  resolveAllowedRedirectOrigins,
   resolveClerkRuntimeConfig,
   resolveCrossOriginRedirect,
 } from './lib/authConfiguration'
@@ -21,6 +22,10 @@ const crossOriginRedirectUrl = resolveCrossOriginRedirect({
   search: window.location.search,
   hash: window.location.hash,
 })
+
+// Lets Clerk hand off between the two hosts after sign-out. Undefined (prop omitted) unless
+// split origins are active, so the flag-off ClerkProvider is unchanged.
+const allowedRedirectOrigins = resolveAllowedRedirectOrigins()
 
 const clerkRuntime = resolveClerkRuntimeConfig({
   pathname: window.location.pathname,
@@ -53,6 +58,7 @@ function Root() {
           publishableKey={clerkRuntime.publishableKey}
           afterSignOutUrl={clerkRuntime.afterSignOutUrl}
           signInUrl={clerkRuntime.signInUrl}
+          allowedRedirectOrigins={allowedRedirectOrigins}
         >
           <AuthProvider isClerkEnabled={true} authEntrance={clerkRuntime.authEntrance}>
             <App />

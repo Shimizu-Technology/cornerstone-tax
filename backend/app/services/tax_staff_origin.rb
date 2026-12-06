@@ -59,7 +59,7 @@ module TaxStaffOrigin
     def normalize_staff_origin(raw)
       return nil if raw.to_s.include?("*")
 
-      IssuerUrl.normalize_origin(raw.to_s.strip.sub(%r{/+\z}, ""))
+      IssuerUrl.normalize_origin(raw.to_s.strip)
     end
   end
 end
