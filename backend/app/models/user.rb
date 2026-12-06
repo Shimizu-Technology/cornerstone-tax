@@ -11,6 +11,9 @@ class User < ApplicationRecord
   ROW_MUTEX = "FOR NO KEY UPDATE"
 
   EMPLOYMENT_STATUSES = %w[active terminated].freeze
+  STAFF_ROLES = %w[admin employee].freeze
+  PENDING_CLERK_ID_PREFIX = "pending_"
+  PAYROLL_ONLY_CLERK_ID_PREFIX = "payroll_only_"
 
   belongs_to :client, optional: true
   belongs_to :terminated_by, class_name: "User", optional: true
@@ -61,10 +64,28 @@ class User < ApplicationRecord
   scope :admins, -> { where(role: "admin") }
   scope :employees, -> { where(role: "employee") }
   scope :clients, -> { where(role: "client") }
-  scope :staff, -> { where(role: %w[admin employee]) }
+  scope :staff, -> { where(role: STAFF_ROLES) }
   scope :active_employment, -> { where(employment_status: "active") }
   scope :terminated, -> { where(employment_status: "terminated") }
   scope :active_staff, -> { staff.active_employment }
+  scope :pending_identity, lambda {
+    where(
+      "clerk_id IS NULL OR clerk_id LIKE 'pending_%' OR (clerk_id LIKE 'payroll_only_%' AND (payroll_clerk_id IS NULL OR payroll_issuer IS NULL))"
+    )
+  }
+  scope :activated_identity, lambda {
+    where.not(clerk_id: nil)
+         .where.not("clerk_id LIKE 'pending_%'")
+         .where("clerk_id NOT LIKE 'payroll_only_%' OR (payroll_clerk_id IS NOT NULL AND payroll_issuer IS NOT NULL)")
+  }
+
+  def self.generate_pending_clerk_id
+    "#{PENDING_CLERK_ID_PREFIX}#{SecureRandom.hex(8)}"
+  end
+
+  def self.generate_payroll_only_clerk_id
+    "#{PAYROLL_ONLY_CLERK_ID_PREFIX}#{SecureRandom.uuid}"
+  end
 
   def full_name
     if first_name.present? || last_name.present?
@@ -112,12 +133,54 @@ class User < ApplicationRecord
     admin? || employee?
   end
 
+  def staff_role?
+    STAFF_ROLES.include?(role)
+  end
+
   def shared_staff_migrated?
     shared_staff_login_migrated_at.present?
   end
 
   def payroll_identity_linked?
     payroll_clerk_id.present? && payroll_issuer.present?
+  end
+
+  def has_payroll_shared_identity?
+    payroll_clerk_id.present? ||
+      payroll_issuer.present? ||
+      payroll_user_id.present? ||
+      shared_staff_login_migrated_at.present?
+  end
+
+  def payroll_only_clerk_id?
+    clerk_id.to_s.start_with?(PAYROLL_ONLY_CLERK_ID_PREFIX)
+  end
+
+  def payroll_only_staff?
+    staff_role? && payroll_only_clerk_id?
+  end
+
+  def pending_legacy_invite?
+    clerk_id.blank? || clerk_id.start_with?(PENDING_CLERK_ID_PREFIX)
+  end
+
+  def awaiting_payroll_link?
+    payroll_only_clerk_id? && !payroll_identity_linked?
+  end
+
+  def pending_invite?
+    pending_legacy_invite? || awaiting_payroll_link?
+  end
+
+  def activated_identity?
+    !pending_invite?
+  end
+
+  def identity_mode
+    return "payroll_only" if payroll_only_clerk_id?
+    return "payroll_migrated" if shared_staff_migrated? || payroll_identity_linked?
+
+    "legacy"
   end
 
   def employment_active?
@@ -163,11 +226,11 @@ class User < ApplicationRecord
   end
 
   def portal_active?
-    client? && clerk_id.present? && !clerk_id.start_with?("pending_")
+    client? && clerk_id.present? && !clerk_id.start_with?(PENDING_CLERK_ID_PREFIX) && !payroll_only_clerk_id?
   end
 
   def portal_invite_pending?
-    client? && clerk_id.present? && clerk_id.start_with?("pending_")
+    client? && clerk_id.present? && clerk_id.start_with?(PENDING_CLERK_ID_PREFIX)
   end
 
   private
@@ -179,17 +242,15 @@ class User < ApplicationRecord
   end
 
   def validate_payroll_shared_staff_identity
-    has_any_payroll_field =
-      payroll_clerk_id.present? ||
-      payroll_issuer.present? ||
-      payroll_user_id.present? ||
-      shared_staff_login_migrated_at.present?
+    if payroll_only_clerk_id? && !staff_role?
+      errors.add(:base, "Payroll-only staff accounts cannot be assigned the client role")
+    end
 
-    if has_any_payroll_field && !%w[admin employee].include?(role)
+    if has_payroll_shared_identity? && !staff_role?
       errors.add(:base, "Payroll shared staff identity can only be linked to staff accounts")
     end
 
-    if has_any_payroll_field && (clerk_id.blank? || clerk_id.start_with?("pending_"))
+    if has_payroll_shared_identity? && pending_legacy_invite?
       errors.add(:base, "Payroll shared staff identity requires a bound Tax clerk_id")
     end
 
@@ -203,8 +264,10 @@ class User < ApplicationRecord
       errors.add(:payroll_clerk_id, "must be present when payroll_issuer is set")
     end
 
-    if payroll_clerk_id.present? && payroll_clerk_id.start_with?("pending_")
+    if payroll_clerk_id.present? && payroll_clerk_id.start_with?(PENDING_CLERK_ID_PREFIX)
       errors.add(:payroll_clerk_id, "cannot be a pending placeholder")
+    elsif payroll_clerk_id.present? && payroll_clerk_id.start_with?(PAYROLL_ONLY_CLERK_ID_PREFIX)
+      errors.add(:payroll_clerk_id, "cannot use the payroll_only_ sentinel prefix")
     end
   end
 

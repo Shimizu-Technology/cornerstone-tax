@@ -179,33 +179,63 @@ RSpec.describe "Shared Payroll staff entrance & issuer dispatch", type: :request
       expect(response).to have_http_status(:ok)
     end
 
-    it "applies authoritative verified tax_role rather than persisted DB role" do
-      token = jwt_with_issuer(payroll_issuer, sub: staff_user.payroll_clerk_id)
+    it "fails closed with tax_role_mismatch when Payroll tax_role disagrees with Tax user.role in either direction" do
       # Persisted DB role is 'admin', but Payroll grant says 'employee'
+      token = jwt_with_issuer(payroll_issuer, sub: staff_user.payroll_clerk_id)
       allow(PayrollStaffAuthClient).to receive(:verify)
         .and_return(payroll_ok_result(user: staff_user, tax_role: "employee"))
 
       post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{token}", "Origin" => allowed_origin }
-      expect(response).to have_http_status(:ok)
-      body = JSON.parse(response.body)
-      expect(body.dig("user", "role")).to eq("employee")
-      expect(body.dig("user", "is_admin")).to eq(false)
-      expect(body.dig("user", "is_staff")).to eq(true)
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("tax_role_mismatch")
 
-      # Admin-only endpoint must be denied even though users.role == 'admin'
       get "/api/v1/admin/users", headers: { "Authorization" => "Bearer #{token}", "Origin" => allowed_origin }
       expect(response).to have_http_status(:forbidden)
-      expect(JSON.parse(response.body)["code"]).to eq("admin_required")
+      expect(JSON.parse(response.body)["code"]).to eq("tax_role_mismatch")
 
-      # Staff endpoint is still permitted
       get "/api/v1/service_types", headers: { "Authorization" => "Bearer #{token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("tax_role_mismatch")
+
+      # Persisted DB role is 'employee', but Payroll grant says 'admin' — MUST NOT silently escalate
+      employee_user = create(
+        :user,
+        :employee,
+        clerk_id: "user_legacy_emp_role_check",
+        email: "emp.role.check@example.com",
+        payroll_clerk_id: "user_payroll_emp_role_check",
+        payroll_issuer: payroll_issuer,
+        payroll_user_id: 202,
+        shared_staff_login_migrated_at: 1.hour.ago
+      )
+      emp_token = jwt_with_issuer(payroll_issuer, sub: employee_user.payroll_clerk_id)
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .and_return(payroll_ok_result(user: employee_user, tax_role: "admin"))
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{emp_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("tax_role_mismatch")
+
+      get "/api/v1/admin/users", headers: { "Authorization" => "Bearer #{emp_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("tax_role_mismatch")
+
+      # Once both sides agree on 'employee', staff routes succeed and admin routes stay denied
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .and_return(payroll_ok_result(user: employee_user, tax_role: "employee"))
+
+      get "/api/v1/service_types", headers: { "Authorization" => "Bearer #{emp_token}", "Origin" => allowed_origin }
       expect(response).to have_http_status(:ok)
+
+      get "/api/v1/admin/users", headers: { "Authorization" => "Bearer #{emp_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("admin_required")
     end
 
     it "denies the next protected request immediately when Payroll revokes the grant (no caching)" do
       token = jwt_with_issuer(payroll_issuer, sub: staff_user.payroll_clerk_id)
       allow(PayrollStaffAuthClient).to receive(:verify).and_return(
-        payroll_ok_result(user: staff_user, tax_role: "employee"),
+        payroll_ok_result(user: staff_user, tax_role: "admin"),
         PayrollStaffAuthClient::Result.new(
           authorized: false,
           status: :forbidden,
@@ -342,11 +372,401 @@ RSpec.describe "Shared Payroll staff entrance & issuer dispatch", type: :request
       staff_user.terminate!(by: admin)
       token = jwt_with_issuer(payroll_issuer, sub: staff_user.payroll_clerk_id)
       allow(PayrollStaffAuthClient).to receive(:verify)
-        .and_return(payroll_ok_result(user: staff_user, tax_role: "employee"))
+        .and_return(payroll_ok_result(user: staff_user, tax_role: "admin"))
 
       get "/api/v1/service_types", headers: { "Authorization" => "Bearer #{token}", "Origin" => allowed_origin }
       expect(response).to have_http_status(:forbidden)
       expect(JSON.parse(response.body)["code"]).to eq("account_terminated")
+    end
+  end
+
+  describe "First-time Tax-only staff invitation, MFA sign-in binding, and client isolation" do
+    let!(:admin_user) do
+      create(
+        :user,
+        :admin,
+        clerk_id: "user_legacy_admin_inviter",
+        email: "admin.inviter@example.com",
+        payroll_clerk_id: "user_payroll_admin_inviter",
+        payroll_issuer: payroll_issuer,
+        payroll_user_id: 500,
+        shared_staff_login_migrated_at: 1.day.ago
+      )
+    end
+
+    it "invites a new Tax-only staff member, enforces MFA + explicit tax_user_id grant, binds atomically on first sign-in, and preserves access without a Payroll role" do
+      admin_token = jwt_with_issuer(payroll_issuer, sub: admin_user.payroll_clerk_id)
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: admin_token, origin: allowed_origin)
+        .and_return(payroll_ok_result(user: admin_user, tax_role: "admin"))
+
+      # 1. Admin invites brand-new Tax-only staff member (no legacy Tax Clerk account)
+      post "/api/v1/admin/users",
+           params: {
+             email: "new.tax.only@example.com",
+             first_name: "Nadia",
+             last_name: "Preparer",
+             role: "employee"
+           },
+           headers: { "Authorization" => "Bearer #{admin_token}", "Origin" => allowed_origin }
+
+      expect(response).to have_http_status(:created)
+      invited_payload = JSON.parse(response.body).fetch("user")
+      invited_user = User.find(invited_payload["id"])
+      expect(invited_user.clerk_id).to start_with(User::PAYROLL_ONLY_CLERK_ID_PREFIX)
+      expect(invited_user.payroll_clerk_id).to be_nil
+      expect(invited_payload["is_pending"]).to eq(true)
+      expect(invited_payload["is_active"]).to eq(false)
+      expect(invited_payload["awaiting_payroll_link"]).to eq(true)
+      expect(invited_payload["identity_mode"]).to eq("payroll_only")
+
+      # 2. Same-email user on legacy Tax Clerk is fenced and CANNOT bind by email
+      legacy_same_email_token = jwt_with_issuer(tax_issuer, sub: "user_tax_attacker_same_email")
+      allow(ClerkAuth).to receive(:verify)
+        .with(legacy_same_email_token)
+        .and_return({ "sub" => "user_tax_attacker_same_email", "email" => invited_user.email })
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{legacy_same_email_token}" }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("legacy_staff_auth_fenced")
+      expect(invited_user.reload.clerk_id).to start_with(User::PAYROLL_ONLY_CLERK_ID_PREFIX)
+
+      # 3. Forged legacy Clerk token claiming sub == payroll_only_* is rejected immediately
+      forged_sentinel_token = jwt_with_issuer(tax_issuer, sub: invited_user.clerk_id)
+      allow(ClerkAuth).to receive(:verify)
+        .with(forged_sentinel_token)
+        .and_return({ "sub" => invited_user.clerk_id, "email" => invited_user.email })
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{forged_sentinel_token}" }
+      expect(response).to have_http_status(:unauthorized)
+      expect(JSON.parse(response.body)["code"]).to eq("invalid_token")
+
+      # 4. Before MFA enrollment, Payroll denies and Tax does NOT bind the invited row
+      staff_token = jwt_with_issuer(payroll_issuer, sub: "user_payroll_nadia")
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: staff_token, origin: allowed_origin)
+        .and_return(
+          PayrollStaffAuthClient::Result.new(
+            authorized: false,
+            status: :forbidden,
+            code: "mfa_enrollment_required",
+            error: PayrollStaffAuthClient::DENIAL_MESSAGES["mfa_enrollment_required"]
+          )
+        )
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{staff_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("mfa_enrollment_required")
+      expect(invited_user.reload.payroll_clerk_id).to be_nil
+
+      # 5. Same-email Payroll user WITHOUT matching tax_user_id CANNOT bind the invited row
+      imposter_payroll_token = jwt_with_issuer(payroll_issuer, sub: "user_payroll_imposter")
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: imposter_payroll_token, origin: allowed_origin)
+        .and_return(
+          PayrollStaffAuthClient::Result.new(
+            authorized: true,
+            status: :ok,
+            issuer: payroll_issuer,
+            clerk_id: "user_payroll_imposter",
+            payroll_user_id: 998,
+            tax_role: "employee",
+            tax_user_id: nil,
+            mfa_verified: true
+          )
+        )
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{imposter_payroll_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("tax_staff_link_missing")
+      expect(invited_user.reload.payroll_clerk_id).to be_nil
+
+      # 6. Payroll grant with mismatched tax_role (admin != employee) is refused WITHOUT binding
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: staff_token, origin: allowed_origin)
+        .and_return(
+          PayrollStaffAuthClient::Result.new(
+            authorized: true,
+            status: :ok,
+            issuer: payroll_issuer,
+            clerk_id: "user_payroll_nadia",
+            payroll_user_id: 601,
+            tax_role: "admin",
+            tax_user_id: invited_user.id,
+            mfa_verified: true
+          )
+        )
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{staff_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("tax_role_mismatch")
+      expect(invited_user.reload.payroll_clerk_id).to be_nil
+
+      # 7. After MFA enrollment and verified Tax-only grant matching tax_user_id & tax_role,
+      #    first sign-in binds atomically, audits, and grants approved practice work access
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: staff_token, origin: allowed_origin)
+        .and_return(
+          PayrollStaffAuthClient::Result.new(
+            authorized: true,
+            status: :ok,
+            issuer: payroll_issuer,
+            clerk_id: "user_payroll_nadia",
+            payroll_user_id: 601,
+            tax_role: "employee",
+            tax_user_id: invited_user.id,
+            mfa_verified: true
+          )
+        )
+
+      expect {
+        post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{staff_token}", "Origin" => allowed_origin }
+      }.to change { AuditLog.where(auditable: invited_user, action: "updated").count }.by(1)
+
+      expect(response).to have_http_status(:ok)
+      me_body = JSON.parse(response.body)
+      expect(me_body.dig("user", "id")).to eq(invited_user.id)
+      expect(me_body.dig("user", "role")).to eq("employee")
+      expect(me_body.dig("user", "is_staff")).to eq(true)
+      expect(me_body.dig("user", "auth_issuer")).to eq("payroll")
+
+      invited_user.reload
+      expect(invited_user.payroll_clerk_id).to eq("user_payroll_nadia")
+      expect(invited_user.payroll_issuer).to eq(payroll_issuer)
+      expect(invited_user.payroll_user_id).to eq(601)
+      expect(invited_user.shared_staff_login_migrated_at).to be_present
+      expect(invited_user).to be_activated_identity
+      expect(invited_user).not_to be_awaiting_payroll_link
+
+      binding_audit = AuditLog.where(auditable: invited_user, action: "updated").last
+      expect(binding_audit.metadata).to include("Bound first-time shared Payroll staff identity")
+      expect(binding_audit.changes_made.dig("payroll_identity_binding", "to", "payroll_clerk_id")).to eq("user_payroll_nadia")
+
+      # Approved practice work succeeds (even with no Payroll app role — independently valid Tax grant)
+      get "/api/v1/service_types", headers: { "Authorization" => "Bearer #{staff_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:ok)
+
+      # Admin routes remain denied for employee role
+      get "/api/v1/admin/users", headers: { "Authorization" => "Bearer #{staff_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("admin_required")
+
+      # Client portal routes remain denied on Payroll issuer
+      get "/api/v1/portal/dashboard", headers: { "Authorization" => "Bearer #{staff_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("client_issuer_required")
+    end
+
+    it "never auto-binds a legacy staff user, pending client, or terminated payroll_only staff via tax_user_id" do
+      legacy_staff = create(:user, :employee, clerk_id: "user_legacy_unmigrated_1", email: "legacy.unmigrated@example.com")
+      legacy_token = jwt_with_issuer(payroll_issuer, sub: "user_payroll_try_legacy")
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: legacy_token, origin: allowed_origin)
+        .and_return(
+          PayrollStaffAuthClient::Result.new(
+            authorized: true,
+            status: :ok,
+            issuer: payroll_issuer,
+            clerk_id: "user_payroll_try_legacy",
+            payroll_user_id: 701,
+            tax_role: "employee",
+            tax_user_id: legacy_staff.id,
+            mfa_verified: true
+          )
+        )
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{legacy_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("tax_staff_link_missing")
+      expect(legacy_staff.reload.payroll_clerk_id).to be_nil
+
+      pending_client = create(:user, role: "client", clerk_id: "pending_client_payroll_try", email: "pending.client.try@example.com")
+      client_try_token = jwt_with_issuer(payroll_issuer, sub: "user_payroll_try_client")
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: client_try_token, origin: allowed_origin)
+        .and_return(
+          PayrollStaffAuthClient::Result.new(
+            authorized: true,
+            status: :ok,
+            issuer: payroll_issuer,
+            clerk_id: "user_payroll_try_client",
+            payroll_user_id: 702,
+            tax_role: "employee",
+            tax_user_id: pending_client.id,
+            mfa_verified: true
+          )
+        )
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{client_try_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("tax_staff_role_required")
+      expect(pending_client.reload.payroll_clerk_id).to be_nil
+
+      terminated_invite = create(:user, :employee, clerk_id: User.generate_payroll_only_clerk_id, email: "terminated.invite@example.com")
+      terminated_invite.terminate!(by: admin_user, reason: "Withdrawn offer")
+      term_token = jwt_with_issuer(payroll_issuer, sub: "user_payroll_try_term")
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: term_token, origin: allowed_origin)
+        .and_return(
+          PayrollStaffAuthClient::Result.new(
+            authorized: true,
+            status: :ok,
+            issuer: payroll_issuer,
+            clerk_id: "user_payroll_try_term",
+            payroll_user_id: 703,
+            tax_role: "employee",
+            tax_user_id: terminated_invite.id,
+            mfa_verified: true
+          )
+        )
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{term_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("account_terminated")
+      expect(terminated_invite.reload.payroll_clerk_id).to be_nil
+    end
+
+    it "keeps freshly invited clients on the current Tax client portal entry point while shared staff login is enabled" do
+      admin_token = jwt_with_issuer(payroll_issuer, sub: admin_user.payroll_clerk_id)
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: admin_token, origin: allowed_origin)
+        .and_return(payroll_ok_result(user: admin_user, tax_role: "admin"))
+
+      client_record = Client.create!(
+        first_name: "Fresh",
+        last_name: "Client",
+        email: "fresh.client@example.com",
+        phone: "671-555-0199"
+      )
+
+      post "/api/v1/admin/users",
+           params: {
+             email: "fresh.client@example.com",
+             first_name: "Fresh",
+             last_name: "Client",
+             role: "client",
+             client_id: client_record.id
+           },
+           headers: { "Authorization" => "Bearer #{admin_token}", "Origin" => allowed_origin }
+
+      expect(response).to have_http_status(:created)
+      client_user = User.find(JSON.parse(response.body).dig("user", "id"))
+      expect(client_user.clerk_id).to start_with("pending_")
+      expect(client_user.identity_mode).to eq("legacy")
+
+      # Client signs in through Tax Clerk -> binds and accesses /portal/dashboard
+      client_token = jwt_with_issuer(tax_issuer, sub: "user_tax_fresh_client_1")
+      allow(ClerkAuth).to receive(:verify)
+        .with(client_token)
+        .and_return({ "sub" => "user_tax_fresh_client_1", "email" => "fresh.client@example.com" })
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{client_token}" }
+      expect(response).to have_http_status(:ok)
+      expect(JSON.parse(response.body).dig("user", "role")).to eq("client")
+      expect(JSON.parse(response.body).dig("user", "auth_issuer")).to eq("legacy")
+      expect(client_user.reload.clerk_id).to eq("user_tax_fresh_client_1")
+
+      get "/api/v1/portal/dashboard", headers: { "Authorization" => "Bearer #{client_token}" }
+      expect(response).to have_http_status(:ok)
+
+      # Client cannot enter staff/admin routes
+      get "/api/v1/admin/users", headers: { "Authorization" => "Bearer #{client_token}" }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("admin_required")
+    end
+
+    it "enforces issuer boundaries immediately across audited client <-> staff role transitions" do
+      admin_token = jwt_with_issuer(payroll_issuer, sub: admin_user.payroll_clerk_id)
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: admin_token, origin: allowed_origin)
+        .and_return(payroll_ok_result(user: admin_user, tax_role: "admin"))
+
+      # Client -> staff transition invalidates old Tax client session immediately
+      client_record = Client.create!(first_name: "Casey", last_name: "Transition", email: "casey.trans@example.com", phone: "671-555-0188")
+      client_user = create(:user, role: "client", client: client_record, clerk_id: "user_tax_casey_client", email: "casey.trans@example.com")
+
+      patch "/api/v1/admin/users/#{client_user.id}",
+            params: { role: "employee", transition_to_shared_staff: true },
+            headers: { "Authorization" => "Bearer #{admin_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:ok)
+
+      old_client_token = jwt_with_issuer(tax_issuer, sub: "user_tax_casey_client")
+      allow(ClerkAuth).to receive(:verify)
+        .with(old_client_token)
+        .and_return({ "sub" => "user_tax_casey_client", "email" => "casey.trans@example.com" })
+
+      # Old Tax client session CANNOT carry over into staff access or rebind by email
+      get "/api/v1/service_types", headers: { "Authorization" => "Bearer #{old_client_token}" }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("legacy_staff_auth_fenced")
+
+      # Explicit Payroll grant with matching tax_user_id + tax_role + MFA binds and unlocks staff access
+      casey_payroll_token = jwt_with_issuer(payroll_issuer, sub: "user_payroll_casey")
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: casey_payroll_token, origin: allowed_origin)
+        .and_return(
+          PayrollStaffAuthClient::Result.new(
+            authorized: true,
+            status: :ok,
+            issuer: payroll_issuer,
+            clerk_id: "user_payroll_casey",
+            payroll_user_id: 808,
+            tax_role: "employee",
+            tax_user_id: client_user.id,
+            mfa_verified: true
+          )
+        )
+
+      get "/api/v1/service_types", headers: { "Authorization" => "Bearer #{casey_payroll_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:ok)
+
+      # Migrated legacy staff -> client (with explicit unlink) revokes Payroll access immediately
+      client_record_2 = Client.create!(first_name: "Morgan", last_name: "Back", email: "morgan.back@example.com", phone: "671-555-0177")
+      migrated_staff = create(
+        :user,
+        :employee,
+        client: client_record_2,
+        clerk_id: "user_tax_morgan_legacy",
+        email: "morgan.back@example.com",
+        payroll_clerk_id: "user_payroll_morgan",
+        payroll_issuer: payroll_issuer,
+        payroll_user_id: 809,
+        shared_staff_login_migrated_at: 1.day.ago
+      )
+
+      patch "/api/v1/admin/users/#{migrated_staff.id}",
+            params: { role: "client", unlink_payroll_identity: true },
+            headers: { "Authorization" => "Bearer #{admin_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:ok)
+
+      morgan_payroll_token = jwt_with_issuer(payroll_issuer, sub: "user_payroll_morgan")
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: morgan_payroll_token, origin: allowed_origin)
+        .and_return(
+          PayrollStaffAuthClient::Result.new(
+            authorized: true,
+            status: :ok,
+            issuer: payroll_issuer,
+            clerk_id: "user_payroll_morgan",
+            payroll_user_id: 809,
+            tax_role: "employee",
+            tax_user_id: migrated_staff.id,
+            mfa_verified: true
+          )
+        )
+
+      get "/api/v1/service_types", headers: { "Authorization" => "Bearer #{morgan_payroll_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("tax_staff_role_required")
+
+      # Bound Tax client login works on /portal/dashboard
+      morgan_tax_token = jwt_with_issuer(tax_issuer, sub: "user_tax_morgan_legacy")
+      allow(ClerkAuth).to receive(:verify)
+        .with(morgan_tax_token)
+        .and_return({ "sub" => "user_tax_morgan_legacy", "email" => "morgan.back@example.com" })
+
+      get "/api/v1/portal/dashboard", headers: { "Authorization" => "Bearer #{morgan_tax_token}" }
+      expect(response).to have_http_status(:ok)
     end
   end
 

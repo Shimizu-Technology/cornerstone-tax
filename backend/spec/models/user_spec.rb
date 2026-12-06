@@ -161,5 +161,61 @@ RSpec.describe User, type: :model do
       expect(create(:user, :employee)).to be_persisted
       expect(create(:user, :employee)).to be_persisted
     end
+
+    it "supports first-time payroll_only_ staff accounts before and after Payroll linking" do
+      first_time_staff = create(
+        :user,
+        :employee,
+        clerk_id: User.generate_payroll_only_clerk_id
+      )
+
+      expect(first_time_staff).to be_payroll_only_staff
+      expect(first_time_staff).to be_awaiting_payroll_link
+      expect(first_time_staff).to be_pending_invite
+      expect(first_time_staff).not_to be_activated_identity
+      expect(first_time_staff.identity_mode).to eq("payroll_only")
+      expect(User.pending_identity).to include(first_time_staff)
+      expect(User.activated_identity).not_to include(first_time_staff)
+
+      first_time_staff.update!(
+        payroll_clerk_id: "user_payroll_first_time_1",
+        payroll_issuer: payroll_issuer,
+        payroll_user_id: 777,
+        shared_staff_login_migrated_at: Time.current
+      )
+
+      expect(first_time_staff).to be_payroll_identity_linked
+      expect(first_time_staff).not_to be_awaiting_payroll_link
+      expect(first_time_staff).not_to be_pending_invite
+      expect(first_time_staff).to be_activated_identity
+      expect(User.activated_identity).to include(first_time_staff)
+      expect(User.pending_identity).not_to include(first_time_staff)
+    end
+
+    it "rejects payroll_only_ sentinel clerk_id on client accounts at model and DB level" do
+      client_with_sentinel = build(
+        :user,
+        role: "client",
+        clerk_id: User.generate_payroll_only_clerk_id
+      )
+      expect(client_with_sentinel).not_to be_valid
+      expect(client_with_sentinel.errors[:base]).to include("Payroll-only staff accounts cannot be assigned the client role")
+
+      staff = create(:user, :employee, clerk_id: User.generate_payroll_only_clerk_id)
+      expect {
+        staff.update_columns(role: "client")
+      }.to raise_error(ActiveRecord::StatementInvalid)
+    end
+
+    it "rejects payroll_only_ sentinel prefix for payroll_clerk_id" do
+      staff = build(
+        :user,
+        :employee,
+        payroll_clerk_id: "payroll_only_forged",
+        payroll_issuer: payroll_issuer
+      )
+      expect(staff).not_to be_valid
+      expect(staff.errors[:payroll_clerk_id]).to include("cannot use the payroll_only_ sentinel prefix")
+    end
   end
 end

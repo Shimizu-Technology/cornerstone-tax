@@ -643,6 +643,10 @@ export interface AdminUser {
   client_name: string | null;
   is_active: boolean;
   is_pending: boolean;
+  identity_mode?: 'legacy' | 'payroll_migrated' | 'payroll_only';
+  payroll_identity_linked?: boolean;
+  awaiting_payroll_link?: boolean;
+  shared_staff_migrated?: boolean;
   employment_status: 'active' | 'terminated';
   termination_effective_on: string | null;
   terminated_at: string | null;
@@ -2278,16 +2282,20 @@ export const api = {
   getAdminUsers: () =>
     fetchApi<{ users: AdminUser[] }>('/api/v1/admin/users'),
 
-  inviteUser: (data: { email: string; first_name: string; last_name?: string; role: 'admin' | 'employee' | 'client'; client_id?: number }) =>
-    fetchApi<{ user: AdminUser }>('/api/v1/admin/users', {
+  inviteUser: (data: { email: string; first_name: string; last_name?: string; role: 'admin' | 'employee' | 'client'; client_id?: number; identity_mode?: 'legacy' | 'payroll_only' }) =>
+    fetchApi<{ user: AdminUser; invitation_email_sent?: boolean }>('/api/v1/admin/users', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
 
-  updateUserRole: (id: number, role: 'admin' | 'employee' | 'client') =>
+  updateUserRole: (
+    id: number,
+    role: 'admin' | 'employee' | 'client',
+    options?: { unlink_payroll_identity?: boolean; transition_to_shared_staff?: boolean }
+  ) =>
     fetchApi<{ user: AdminUser }>(`/api/v1/admin/users/${id}`, {
       method: 'PATCH',
-      body: JSON.stringify({ role }),
+      body: JSON.stringify({ role, ...options }),
     }),
 
   deleteUser: (id: number) =>

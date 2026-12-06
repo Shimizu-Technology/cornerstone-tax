@@ -10,13 +10,30 @@ class EmailService
       sign_up_url = ENV.fetch("FRONTEND_URL", "http://localhost:5173")
       from_email = ENV.fetch("MAILER_FROM_EMAIL", "noreply@example.com")
 
-      template = user.client? ? :portal_invitation : :staff_invitation
+      template =
+        if user.client?
+          :portal_invitation
+        elsif user.payroll_only_clerk_id?
+          :shared_staff_invitation
+        else
+          :staff_invitation
+        end
+
+      html =
+        case template
+        when :portal_invitation
+          portal_invitation_html(user: user, sign_up_url: sign_up_url)
+        when :shared_staff_invitation
+          shared_staff_invitation_html(user: user, invited_by: invited_by, sign_up_url: sign_up_url)
+        else
+          invitation_html(user: user, invited_by: invited_by, sign_up_url: sign_up_url)
+        end
 
       response = Resend::Emails.send({
         from: from_email,
         to: user.email,
         subject: user.client? ? "Access Your Tax Return Portal — Cornerstone Accounting" : "You've been invited to Cornerstone Accounting",
-        html: template == :portal_invitation ? portal_invitation_html(user: user, sign_up_url: sign_up_url) : invitation_html(user: user, invited_by: invited_by, sign_up_url: sign_up_url)
+        html: html
       })
 
       Rails.logger.info "Resend API response for #{CGI.escapeHTML(user.email.to_s)}: #{response.inspect}"
@@ -65,7 +82,7 @@ class EmailService
                   <tr>
                     <td>
                       <h2 style="color: #2d2a26; margin: 0 0 20px 0; font-size: 22px;">You're Invited!</h2>
-                      
+
                       <p style="color: #555555; font-size: 16px; line-height: 1.6; margin: 0 0 20px 0;">
                         #{CGI.escapeHTML((invited_by&.email || "An administrator").to_s)} has invited you to join the Cornerstone Accounting team portal.
                       </p>
@@ -102,6 +119,91 @@ class EmailService
                 </table>
 
                 <!-- Footer -->
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f5f3ef; border-radius: 0 0 12px 12px; padding: 20px 30px;">
+                  <tr>
+                    <td align="center">
+                      <p style="color: #888888; font-size: 12px; margin: 0;">
+                        Cornerstone Accounting & Business Services<br>
+                        Hagatna, Guam
+                      </p>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+          </table>
+        </body>
+        </html>
+      HTML
+    end
+
+    def shared_staff_invitation_html(user:, invited_by:, sign_up_url:)
+      staff_sign_in_url = "#{sign_up_url.to_s.sub(%r{/+\z}, '')}/staff/sign-in"
+      <<~HTML
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1.0">
+          <title>Welcome to Cornerstone Tax</title>
+        </head>
+        <body style="margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; background-color: #f5f3ef;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width: 600px; margin: 0 auto; padding: 40px 20px;">
+            <tr>
+              <td>
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #2d2a26; border-radius: 12px 12px 0 0; padding: 30px;">
+                  <tr>
+                    <td align="center">
+                      <h1 style="color: #ffffff; margin: 0; font-size: 24px; font-weight: 600;">CORNERSTONE</h1>
+                      <p style="color: #d4c4b0; margin: 5px 0 0 0; font-size: 12px; letter-spacing: 1px;">ACCOUNTING & BUSINESS MANAGEMENT</p>
+                    </td>
+                  </tr>
+                </table>
+
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #ffffff; padding: 40px 30px;">
+                  <tr>
+                    <td>
+                      <h2 style="color: #2d2a26; margin: 0 0 20px 0; font-size: 22px;">You're Invited to Cornerstone Tax</h2>
+
+                      <p style="color: #555555; font-size: 16px; line-height: 1.6; margin: 0 0 20px 0;">
+                        #{CGI.escapeHTML((invited_by&.email || "An administrator").to_s)} has invited you to join Cornerstone Tax with <strong>#{CGI.escapeHTML(user.role.to_s)}</strong> access.
+                      </p>
+
+                      <p style="color: #555555; font-size: 16px; line-height: 1.6; margin: 0 0 20px 0;">
+                        Staff access uses your shared Cornerstone Payroll account with two-factor authentication (MFA) enabled:
+                      </p>
+
+                      <ol style="color: #555555; font-size: 15px; line-height: 1.8; margin: 0 0 25px 0; padding-left: 20px;">
+                        <li>Accept your Cornerstone Payroll invitation and enroll in two-factor authentication (MFA).</li>
+                        <li>Once your administrator grants your Cornerstone Tax staff access, sign in at the staff entrance below.</li>
+                      </ol>
+
+                      <table role="presentation" cellspacing="0" cellpadding="0" style="margin: 0 auto 30px auto;">
+                        <tr>
+                          <td style="background-color: #8b7355; border-radius: 8px;">
+                            <a href="#{CGI.escapeHTML(staff_sign_in_url)}" target="_blank" style="display: inline-block; padding: 16px 32px; color: #ffffff; text-decoration: none; font-size: 16px; font-weight: 600;">
+                              Go to Staff Sign-In
+                            </a>
+                          </td>
+                        </tr>
+                      </table>
+
+                      <p style="color: #888888; font-size: 14px; line-height: 1.6; margin: 0 0 10px 0;">
+                        Or copy and paste this link into your browser:
+                      </p>
+                      <p style="color: #8b7355; font-size: 14px; word-break: break-all; margin: 0 0 30px 0;">
+                        #{CGI.escapeHTML(staff_sign_in_url)}
+                      </p>
+
+                      <hr style="border: none; border-top: 1px solid #e5e5e5; margin: 30px 0;">
+
+                      <p style="color: #888888; font-size: 14px; line-height: 1.6; margin: 0;">
+                        <strong>Note:</strong> Do not sign up through the client portal. Use the staff entrance with your Cornerstone Payroll account.
+                      </p>
+                    </td>
+                  </tr>
+                </table>
+
                 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f5f3ef; border-radius: 0 0 12px 12px; padding: 20px 30px;">
                   <tr>
                     <td align="center">

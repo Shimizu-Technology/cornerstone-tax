@@ -196,4 +196,117 @@ describe('Users', () => {
     resolve({ data: { user: { ...activeEmployee, flexible_hours: true } } })
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Role for Kami Employee' })).toBeEnabled())
   })
+
+  it('keeps legacy invite wording when shared staff login flag is off and preserves client invite view', async () => {
+    vi.stubEnv('VITE_STAFF_SHARED_LOGIN_ENABLED', 'false')
+    const pendingClient = {
+      ...activeUser,
+      id: 9,
+      email: 'fresh.client@example.com',
+      first_name: 'Fresh',
+      last_name: 'Client',
+      display_name: 'Fresh',
+      full_name: 'Fresh Client',
+      role: 'client' as const,
+      client_id: 44,
+      client_name: 'Fresh Client',
+      is_active: false,
+      is_pending: true,
+      identity_mode: 'legacy' as const,
+      awaiting_payroll_link: false,
+    }
+    apiMocks.getAdminUsers.mockResolvedValue({ data: { users: [activeUser, activeEmployee, pendingClient] } })
+
+    try {
+      render(<Users />)
+
+      await screen.findAllByText('Dafne Owner')
+      fireEvent.click(screen.getByRole('button', { name: /Invite team member/i }))
+      expect(screen.getByText('Their account becomes active after they accept the invite.')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+      fireEvent.click(screen.getByRole('tab', { name: /Clients \(1\)/i }))
+      expect((await screen.findAllByText('Fresh Client')).length).toBeGreaterThan(0)
+      expect(screen.getAllByText('Invite pending').length).toBeGreaterThan(0)
+      expect(screen.getAllByRole('button', { name: 'Resend invite' }).length).toBeGreaterThan(0)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('guides shared Payroll MFA onboarding on invite and Payroll grant alignment on role changes when flag is on', async () => {
+    vi.stubEnv('VITE_STAFF_SHARED_LOGIN_ENABLED', 'true')
+    const linkedEmployee = {
+      ...activeEmployee,
+      identity_mode: 'payroll_migrated' as const,
+      payroll_identity_linked: true,
+      shared_staff_migrated: true,
+    }
+    const invitedPayrollOnly = {
+      ...activeUser,
+      id: 42,
+      email: 'nadia.tax@example.com',
+      first_name: 'Nadia',
+      last_name: 'Preparer',
+      display_name: 'Nadia',
+      full_name: 'Nadia Preparer',
+      role: 'employee' as const,
+      is_active: false,
+      is_pending: true,
+      identity_mode: 'payroll_only' as const,
+      payroll_identity_linked: false,
+      awaiting_payroll_link: true,
+    }
+    apiMocks.getAdminUsers
+      .mockResolvedValueOnce({ data: { users: [activeUser, linkedEmployee] } })
+      .mockResolvedValueOnce({ data: { users: [activeUser, linkedEmployee, invitedPayrollOnly] } })
+      .mockResolvedValueOnce({ data: { users: [activeUser, { ...linkedEmployee, role: 'admin' as const }, invitedPayrollOnly] } })
+    apiMocks.inviteUser.mockResolvedValueOnce({ data: { user: invitedPayrollOnly, invitation_email_sent: true } })
+    apiMocks.updateUserRole.mockResolvedValueOnce({ data: { user: { ...linkedEmployee, role: 'admin' as const } } })
+
+    try {
+      render(<Users />)
+
+      await screen.findAllByText('Dafne Owner')
+      expect(screen.getAllByText('Payroll MFA linked').length).toBeGreaterThan(0)
+
+      fireEvent.click(screen.getByRole('button', { name: /Invite team member/i }))
+      expect(screen.getByText(/shared Cornerstone Payroll sign-in/i)).toBeInTheDocument()
+
+      fireEvent.change(screen.getByLabelText('First name'), { target: { value: 'Nadia' } })
+      fireEvent.change(screen.getByLabelText('Last name'), { target: { value: 'Preparer' } })
+      fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'nadia.tax@example.com' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send invite' }))
+
+      await waitFor(() => expect(apiMocks.inviteUser).toHaveBeenCalledWith({
+        email: 'nadia.tax@example.com',
+        first_name: 'Nadia',
+        last_name: 'Preparer',
+        role: 'employee',
+      }))
+
+      expect(await screen.findByRole('status')).toHaveTextContent(/Tax User ID #42/i)
+      expect(screen.getAllByText('Awaiting Payroll link').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('Tax ID #42 · Link in Payroll').length).toBeGreaterThan(0)
+
+      const roleSelect = screen.getByRole('combobox', { name: 'Role for Kami Employee' })
+      fireEvent.change(roleSelect, { target: { value: 'admin' } })
+
+      await waitFor(() => expect(apiMocks.updateUserRole).toHaveBeenCalledWith(3, 'admin'))
+      expect(await screen.findByRole('status')).toHaveTextContent(/Cornerstone Tax staff grant role to admin in Cornerstone Payroll/i)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('surfaces backend role transition errors cleanly on the page', async () => {
+    apiMocks.updateUserRole.mockResolvedValueOnce({ error: 'Cannot change a Payroll-linked staff account to client' })
+    render(<Users />)
+
+    const roleSelect = await screen.findByRole('combobox', { name: 'Role for Kami Employee' })
+    await waitFor(() => expect(roleSelect).toBeEnabled())
+    fireEvent.change(roleSelect, { target: { value: 'admin' } })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Cannot change a Payroll-linked staff account to client')
+  })
 })

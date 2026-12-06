@@ -189,7 +189,9 @@ class PayrollStaffAuthClient
       end
 
       clerk_id = body["clerk_id"].to_s.strip
-      if clerk_id.blank? || clerk_id.start_with?("pending_")
+      if clerk_id.blank? ||
+         clerk_id.start_with?(User::PENDING_CLERK_ID_PREFIX) ||
+         clerk_id.start_with?(User::PAYROLL_ONLY_CLERK_ID_PREFIX)
         return deny(:forbidden, "payroll_account_unbound", DENIAL_MESSAGES.fetch("payroll_account_unbound"))
       end
 
