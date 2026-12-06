@@ -7,8 +7,8 @@ module Api
 
       before_action :authenticate_user!
       before_action :require_admin!
-      before_action :set_client, only: [:index, :create]
-      before_action :set_assignment, only: [:update]
+      before_action :set_client, only: [ :index, :create ]
+      before_action :set_assignment, only: [ :update ]
 
       # GET /api/v1/clients/:client_id/operation_assignments
       def index
@@ -48,13 +48,16 @@ module Api
 
       # PATCH /api/v1/client_operation_assignments/:id
       def update
-        if @assignment.payroll?
+        attrs = assignment_params
+        requested_template = attrs[:operation_template_id].present? ? OperationTemplate.find_by(id: attrs[:operation_template_id]) : nil
+
+        if @assignment.payroll? || requested_template&.payroll?
           outcome = with_payroll_write_fence(@assignment.client) do
-            @assignment.update(assignment_params) ? { ok: true } : { ok: false, error: @assignment.errors.full_messages.join(", ") }
+            @assignment.update(attrs) ? { ok: true } : { ok: false, error: @assignment.errors.full_messages.join(", ") }
           end
           return if performed?
         else
-          outcome = @assignment.update(assignment_params) ? { ok: true } : { ok: false, error: @assignment.errors.full_messages.join(", ") }
+          outcome = @assignment.update(attrs) ? { ok: true } : { ok: false, error: @assignment.errors.full_messages.join(", ") }
         end
 
         if outcome[:ok]

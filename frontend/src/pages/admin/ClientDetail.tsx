@@ -14,6 +14,7 @@ import type {
   PayrollChecklistRetirementSummary,
 } from '../../lib/api'
 import { formatDate, formatDateTime } from '../../lib/dateUtils'
+import { getSafeExternalUrl } from '../../lib/safeExternalUrl'
 import { getFilingStatusLabel } from '../../lib/constants'
 import NotFound from '../../components/common/NotFound'
 import PrintableIntakeForm from '../../components/admin/PrintableIntakeForm'
@@ -235,6 +236,11 @@ export default function ClientDetailPage() {
   const [selectedCycle, setSelectedCycle] = useState<OperationCycle | null>(null)
   const [operationsLoading, setOperationsLoading] = useState(false)
   const [operationsError, setOperationsError] = useState<string | null>(null)
+  const [retiredConflictBanner, setRetiredConflictBanner] = useState<{
+    message: string
+    boardUrl: string | null
+    boardLabel: string
+  } | null>(null)
   const [showRetirePayrollModal, setShowRetirePayrollModal] = useState(false)
   const [generateForm, setGenerateForm] = useState({
     operation_template_id: '',
@@ -437,6 +443,31 @@ export default function ClientDetailPage() {
     }
   }
 
+  const handleRetiredWriteConflict = useCallback(async (result: {
+    status?: number
+    code?: string
+    error?: string
+    payroll_run_board_url?: string | null
+    payroll_run_board_label?: string
+    retirement?: PayrollChecklistRetirementSummary | null
+  }) => {
+    if (result.status !== 409 || result.code !== 'payroll_checklist_retired') {
+      return false
+    }
+
+    setOperationsError(null)
+    setRetiredConflictBanner({
+      message: result.error || 'Payroll checklist has been retired for this client. Client status has been refreshed.',
+      boardUrl: result.payroll_run_board_url ?? result.retirement?.payroll_run_board_url ?? null,
+      boardLabel:
+        result.payroll_run_board_label ||
+        result.retirement?.payroll_run_board_label ||
+        'Cornerstone Payroll → Client Inbox → Payroll Run Board',
+    })
+    await Promise.all([loadClient(), loadOperations(), loadAuditLogs()])
+    return true
+  }, [loadAuditLogs, loadClient, loadOperations])
+
   const handleCreateAssignment = async () => {
     if (!client || !assignmentForm.operation_template_id) return
     setCreatingAssignment(true)
@@ -455,7 +486,10 @@ export default function ClientDetailPage() {
           assignment_status: 'active',
         })
       } else if (result.error) {
-        setOperationsError(result.error)
+        const handledRetired = await handleRetiredWriteConflict(result)
+        if (!handledRetired) {
+          setOperationsError(result.error)
+        }
       }
     } catch (err) {
       console.error('Failed to create assignment:', err)
@@ -518,7 +552,10 @@ export default function ClientDetailPage() {
       if (result.data) {
         await loadOperations()
       } else if (result.error) {
-        setOperationsError(result.error)
+        const handledRetired = await handleRetiredWriteConflict(result)
+        if (!handledRetired) {
+          setOperationsError(result.error)
+        }
       }
     } catch (err) {
       console.error('Failed to save assignment checklist applicability:', err)
@@ -546,7 +583,10 @@ export default function ClientDetailPage() {
         await loadOperations()
         setSelectedCycleId(result.data.operation_cycle.id)
       } else if (result.error) {
-        setOperationsError(result.error)
+        const handledRetired = await handleRetiredWriteConflict(result)
+        if (!handledRetired) {
+          setOperationsError(result.error)
+        }
       }
     } catch (err) {
       console.error('Failed to generate cycle:', err)
@@ -730,6 +770,8 @@ export default function ClientDetailPage() {
 
   const latestReturn = client.tax_returns[0]
   const payrollRetirement = client.payroll_checklist_retirement || null
+  const safePayrollBoardUrl = getSafeExternalUrl(payrollRetirement?.payroll_run_board_url)
+  const safeConflictBoardUrl = getSafeExternalUrl(retiredConflictBanner?.boardUrl)
   const activeCycle = operationCycles.find(c => c.status === 'active') || null
   const cycleTasks = selectedCycle?.tasks || []
   const unassignedTemplateOptions = operationTemplates.filter(
@@ -1143,7 +1185,7 @@ export default function ClientDetailPage() {
                       <button
                         type="button"
                         onClick={() => setShowRetirePayrollModal(true)}
-                        className="min-h-9 px-3 py-1.5 rounded-lg border border-primary text-xs font-medium text-primary hover:bg-primary hover:text-white transition-colors"
+                        className="min-h-11 px-3.5 py-2 rounded-lg border border-primary text-xs font-medium text-primary hover:bg-primary hover:text-white transition-colors"
                       >
                         Retire Payroll Checklist
                       </button>
@@ -1171,17 +1213,19 @@ export default function ClientDetailPage() {
                       )}
                     </p>
                   </div>
-                  {payrollRetirement.payroll_run_board_url ? (
+                  {safePayrollBoardUrl ? (
                     <a
-                      href={payrollRetirement.payroll_run_board_url}
+                      href={safePayrollBoardUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="min-h-10 inline-flex items-center px-3.5 py-2 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary-dark self-start"
+                      className="min-h-11 inline-flex items-center px-3.5 py-2 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary-dark self-start"
                     >
-                      Open Payroll Run Board ↗
+                      Open Payroll Run Board{' '}
+                      <span aria-hidden="true">↗</span>
+                      <span className="sr-only"> (opens in new tab)</span>
                     </a>
                   ) : (
-                    <span className="px-3 py-1.5 rounded-lg bg-white border border-neutral-warm text-xs font-medium text-primary-dark self-start">
+                    <span className="min-h-11 inline-flex items-center px-3.5 py-2 rounded-lg bg-white border border-neutral-warm text-xs font-medium text-primary-dark self-start">
                       {payrollRetirement.payroll_run_board_label}
                     </span>
                   )}
@@ -1189,6 +1233,43 @@ export default function ClientDetailPage() {
                 <p className="text-xs text-gray-600">
                   Automatic and manual Tax payroll checklist writes are disabled for this client. Historical payroll cycles below are read-only; non-payroll operations and the Daily Task Board continue normally.
                 </p>
+              </div>
+            )}
+
+            {retiredConflictBanner && (
+              <div
+                role="alert"
+                className="mb-4 p-4 rounded-xl border border-amber-300 bg-amber-50 text-sm text-amber-950 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+              >
+                <div className="space-y-1">
+                  <p className="font-semibold">Payroll checklist retired — client status refreshed</p>
+                  <p className="text-xs text-amber-900">{retiredConflictBanner.message}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {safeConflictBoardUrl ? (
+                    <a
+                      href={safeConflictBoardUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-11 inline-flex items-center px-3.5 py-2 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary-dark"
+                    >
+                      Open Payroll Run Board{' '}
+                      <span aria-hidden="true">↗</span>
+                      <span className="sr-only"> (opens in new tab)</span>
+                    </a>
+                  ) : (
+                    <span className="min-h-11 inline-flex items-center px-3.5 py-2 rounded-lg bg-white border border-amber-300 text-xs font-medium text-amber-950">
+                      {retiredConflictBanner.boardLabel}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setRetiredConflictBanner(null)}
+                    className="min-h-11 inline-flex items-center px-3 py-2 rounded-lg border border-amber-300 text-xs font-medium text-amber-950 hover:bg-amber-100"
+                  >
+                    Dismiss
+                  </button>
+                </div>
               </div>
             )}
 
@@ -1302,14 +1383,14 @@ export default function ClientDetailPage() {
                       <select
                         value={assignmentForm.operation_template_id}
                         onChange={(e) => setAssignmentForm(prev => ({ ...prev, operation_template_id: e.target.value }))}
-                        className="px-3 py-2 border border-secondary-dark rounded-lg text-sm"
+                        className="min-h-11 px-3 py-2 border border-secondary-dark rounded-lg text-sm"
                       >
                         <option value="">Assign payroll checklist template...</option>
                         {unassignedTemplateOptions.map(template => (
                           <option key={template.id} value={template.id}>{template.name}</option>
                         ))}
                       </select>
-                      <label className="flex items-center gap-2 text-sm px-3 py-2 border border-secondary-dark rounded-lg bg-white">
+                      <label className="min-h-11 flex items-center gap-2 text-sm px-3 py-2 border border-secondary-dark rounded-lg bg-white">
                         <input
                           type="checkbox"
                           checked={assignmentForm.auto_generate}
@@ -1339,7 +1420,7 @@ export default function ClientDetailPage() {
                       <select
                         value={generateForm.operation_template_id}
                         onChange={(e) => setGenerateForm(prev => ({ ...prev, operation_template_id: e.target.value }))}
-                        className="px-3 py-2 border border-secondary-dark rounded-lg text-sm"
+                        className="min-h-11 px-3 py-2 border border-secondary-dark rounded-lg text-sm"
                       >
                         <option value="">Checklist template...</option>
                         {generatableAssignments.map(assignment => (
@@ -1357,13 +1438,13 @@ export default function ClientDetailPage() {
                         type="date"
                         value={generateForm.period_start}
                         onChange={(e) => setGenerateForm(prev => ({ ...prev, period_start: e.target.value }))}
-                        className="px-3 py-2 border border-secondary-dark rounded-lg text-sm"
+                        className="min-h-11 px-3 py-2 border border-secondary-dark rounded-lg text-sm"
                       />
                       <input
                         type="date"
                         value={generateForm.period_end}
                         onChange={(e) => setGenerateForm(prev => ({ ...prev, period_end: e.target.value }))}
-                        className="px-3 py-2 border border-secondary-dark rounded-lg text-sm"
+                        className="min-h-11 px-3 py-2 border border-secondary-dark rounded-lg text-sm"
                       />
                       <button
                         type="button"
@@ -1389,7 +1470,7 @@ export default function ClientDetailPage() {
                     <select
                       value={selectedCycleId || ''}
                       onChange={(e) => setSelectedCycleId(e.target.value ? parseInt(e.target.value) : null)}
-                      className="w-full px-3 py-2 border border-secondary-dark rounded-lg text-sm"
+                      className="w-full min-h-11 px-3 py-2 border border-secondary-dark rounded-lg text-sm"
                     >
                       {operationCycles.map(cycle => (
                         <option key={cycle.id} value={cycle.id}>
@@ -1433,16 +1514,22 @@ export default function ClientDetailPage() {
                             : 'Use the Payroll Checklist Board for simple checkbox updates, notes, and proof on each step.'}
                         </p>
                         {selectedCycle.read_only ? (
-                          payrollRetirement?.payroll_run_board_url ? (
+                          safePayrollBoardUrl ? (
                             <a
-                              href={payrollRetirement.payroll_run_board_url}
+                              href={safePayrollBoardUrl}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="min-h-11 inline-flex items-center px-4 py-2 rounded-lg bg-primary text-white text-sm font-medium hover:bg-primary-dark"
                             >
-                              Open Payroll Run Board ↗
+                              Open Payroll Run Board{' '}
+                              <span aria-hidden="true">↗</span>
+                              <span className="sr-only"> (opens in new tab)</span>
                             </a>
-                          ) : null
+                          ) : (
+                            <span className="min-h-11 inline-flex items-center px-3.5 py-2 rounded-lg bg-secondary border border-neutral-warm text-sm font-medium text-primary-dark">
+                              {payrollRetirement?.payroll_run_board_label || 'Cornerstone Payroll → Client Inbox → Payroll Run Board'}
+                            </span>
+                          )
                         ) : (
                           <Link
                             to="/admin/operations"

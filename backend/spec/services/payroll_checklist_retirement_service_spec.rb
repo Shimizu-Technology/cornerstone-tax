@@ -85,6 +85,39 @@ RSpec.describe PayrollChecklistRetirementService, type: :service do
       prep_step = preflight[:open_payroll_cycles].first[:tasks].find { |t| t[:title] == "Prepare FIT/GRT checks" }
       expect(prep_step[:c03_step_key]).to eq("prep_tax_checks")
     end
+
+    it "reports retired status, resolved board URL, zero open cycles, and retirement summary after retirement" do
+      cycle = GenerateOperationCycleService.new(
+        client: client,
+        operation_template: payroll_template,
+        assignment: payroll_assignment,
+        period_start: Date.current.beginning_of_month,
+        period_end: Date.current.beginning_of_month + 13.days,
+        generation_mode: "manual",
+        generated_by: admin
+      ).call.cycle
+      cycle.operation_tasks.update_all(status: "done", completed_at: 1.day.ago, completed_by_id: admin.id)
+
+      retire_result = described_class.new(
+        client: client,
+        retired_by: admin,
+        c03_verified_at: verified_at,
+        c03_verified_by: "Dafne Shimizu",
+        c03_verification_reference: "C03-RETIRED-PREFLIGHT",
+        payroll_run_board_url: "https://payroll.cornerstone.example/app/client-inbox?client=99"
+      ).call
+      expect(retire_result.success?).to be(true)
+
+      preflight = described_class.preflight(client.reload)
+      expect(preflight[:status]).to eq("retired")
+      expect(preflight[:payroll_run_board_url]).to eq("https://payroll.cornerstone.example/app/client-inbox?client=99")
+      expect(preflight[:active_payroll_assignments_count]).to eq(0)
+      expect(preflight[:historical_payroll_cycles_count]).to eq(1)
+      expect(preflight[:open_payroll_cycles]).to eq([])
+      expect(preflight[:outstanding_steps_count]).to eq(0)
+      expect(preflight[:ready_without_step_dispositions]).to be(true)
+      expect(preflight.dig(:retirement, :c03_verification_reference)).to eq("C03-RETIRED-PREFLIGHT")
+    end
   end
 
   describe "#call" do
@@ -279,6 +312,148 @@ RSpec.describe PayrollChecklistRetirementService, type: :service do
       # Record is immutable once recorded
       expect(first.retirement.update(notes: "mutated")).to be(false)
       expect(first.retirement.destroy).to be(false)
+    end
+
+    it "rejects invalid disposition values on unfinished steps" do
+      cycle = GenerateOperationCycleService.new(
+        client: client,
+        operation_template: payroll_template,
+        assignment: payroll_assignment,
+        period_start: Date.current.beginning_of_month,
+        period_end: Date.current.beginning_of_month + 13.days,
+        generation_mode: "manual",
+        generated_by: admin
+      ).call.cycle
+      tasks = cycle.operation_tasks.ordered.to_a
+      tasks[1..].each { |t| t.update!(status: "done", completed_at: 1.day.ago, completed_by: admin) }
+
+      result = described_class.new(
+        client: client,
+        retired_by: admin,
+        c03_verified_at: verified_at,
+        c03_verified_by: "Dafne Shimizu",
+        c03_verification_reference: "C03-INVALID-DISP",
+        step_dispositions: [
+          {
+            operation_task_id: tasks[0].id,
+            disposition: "skip_without_handoff",
+            owner: "Kami",
+            proof: "REF-1"
+          }
+        ]
+      ).call
+
+      expect(result.success?).to be(false)
+      expect(result.code).to eq("open_payroll_steps_unaccounted")
+      expect(result.unaccounted_steps.first[:reason]).to include("disposition must be one of")
+      expect(client.reload.payroll_checklist_retired?).to be(false)
+    end
+
+    it "rejects duplicate dispositions for the same task" do
+      cycle = GenerateOperationCycleService.new(
+        client: client,
+        operation_template: payroll_template,
+        assignment: payroll_assignment,
+        period_start: Date.current.beginning_of_month,
+        period_end: Date.current.beginning_of_month + 13.days,
+        generation_mode: "manual",
+        generated_by: admin
+      ).call.cycle
+      tasks = cycle.operation_tasks.ordered.to_a
+      tasks[1..].each { |t| t.update!(status: "done", completed_at: 1.day.ago, completed_by: admin) }
+
+      result = described_class.new(
+        client: client,
+        retired_by: admin,
+        c03_verified_at: verified_at,
+        c03_verified_by: "Dafne Shimizu",
+        c03_verification_reference: "C03-DUP-DISP",
+        step_dispositions: [
+          { operation_task_id: tasks[0].id, disposition: "transferred_to_c03", owner: "Kami", proof: "REF-1" },
+          { operation_task_id: tasks[0].id, disposition: "completed_in_tax", owner: "Kami", proof: "REF-2" }
+        ]
+      ).call
+
+      expect(result.success?).to be(false)
+      expect(result.code).to eq("open_payroll_steps_unaccounted")
+      expect(result.errors.join(" ")).to include("Duplicate step disposition")
+      expect(client.reload.payroll_checklist_retired?).to be(false)
+    end
+
+    it "rejects dispositions referencing unknown or already-done task ids" do
+      cycle = GenerateOperationCycleService.new(
+        client: client,
+        operation_template: payroll_template,
+        assignment: payroll_assignment,
+        period_start: Date.current.beginning_of_month,
+        period_end: Date.current.beginning_of_month + 13.days,
+        generation_mode: "manual",
+        generated_by: admin
+      ).call.cycle
+      tasks = cycle.operation_tasks.ordered.to_a
+      done_task = tasks.first
+      done_task.update!(status: "done", completed_at: 1.day.ago, completed_by: admin)
+      tasks[1..].each { |t| t.update!(status: "done", completed_at: 1.day.ago, completed_by: admin) }
+
+      already_done_result = described_class.new(
+        client: client,
+        retired_by: admin,
+        c03_verified_at: verified_at,
+        c03_verified_by: "Dafne Shimizu",
+        c03_verification_reference: "C03-ALREADY-DONE",
+        step_dispositions: [
+          { operation_task_id: done_task.id, disposition: "transferred_to_c03", owner: "Kami", proof: "REF-DONE" }
+        ]
+      ).call
+
+      expect(already_done_result.success?).to be(false)
+      expect(already_done_result.code).to eq("open_payroll_steps_unaccounted")
+      expect(already_done_result.errors.join(" ")).to include("unknown or already completed task ##{done_task.id}")
+
+      unknown_result = described_class.new(
+        client: client,
+        retired_by: admin,
+        c03_verified_at: verified_at,
+        c03_verified_by: "Dafne Shimizu",
+        c03_verification_reference: "C03-UNKNOWN-ID",
+        step_dispositions: [
+          { operation_task_id: 999_999, disposition: "transferred_to_c03", owner: "Kami", proof: "REF-404" }
+        ]
+      ).call
+
+      expect(unknown_result.success?).to be(false)
+      expect(unknown_result.code).to eq("open_payroll_steps_unaccounted")
+      expect(unknown_result.errors.join(" ")).to include("unknown or already completed task #999999")
+      expect(client.reload.payroll_checklist_retired?).to be(false)
+    end
+
+    it "returns 409 conflict on idempotency key replay with mismatched request fingerprint" do
+      first = described_class.new(
+        client: client,
+        retired_by: admin,
+        c03_verified_at: verified_at,
+        c03_verified_by: "Dafne Shimizu",
+        c03_verification_reference: "C03-FP-1",
+        notes: "Original handoff note",
+        idempotency_key: "key-fp-mismatch"
+      ).call
+      expect(first.success?).to be(true)
+
+      mismatched = described_class.new(
+        client: client,
+        retired_by: admin,
+        c03_verified_at: verified_at,
+        c03_verified_by: "Dafne Shimizu",
+        c03_verification_reference: "C03-FP-1",
+        notes: "Tampered handoff note",
+        idempotency_key: "key-fp-mismatch"
+      ).call
+
+      expect(mismatched.success?).to be(false)
+      expect(mismatched.conflict?).to be(true)
+      expect(mismatched.http_status).to eq(:conflict)
+      expect(mismatched.code).to eq("payroll_checklist_already_retired")
+      expect(mismatched.retirement.id).to eq(first.retirement.id)
     end
   end
 end

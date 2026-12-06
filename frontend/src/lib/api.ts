@@ -12,6 +12,10 @@ interface ApiResponse<T> {
   export_references?: string[];
   /** On a 409 version_conflict: the entry as it is now on the server. */
   current_entry?: TimeEntry;
+  /** On a 409 payroll_checklist_retired: Payroll Run Board pointer and retirement summary. */
+  payroll_run_board_url?: string | null;
+  payroll_run_board_label?: string;
+  retirement?: PayrollChecklistRetirementSummary | null;
 }
 
 // Store for the auth token getter function
@@ -149,6 +153,13 @@ async function fetchApi<T>(
         code: data.code,
         export_references: data.export_references,
         ...(response.status === 409 && data.time_entry ? { current_entry: data.time_entry } : {}),
+        ...(response.status === 409 && data.code === 'payroll_checklist_retired'
+          ? {
+              payroll_run_board_url: data.payroll_run_board_url ?? data.retirement?.payroll_run_board_url ?? null,
+              payroll_run_board_label: data.payroll_run_board_label ?? data.retirement?.payroll_run_board_label,
+              retirement: data.retirement ?? null,
+            }
+          : {}),
       };
     }
 

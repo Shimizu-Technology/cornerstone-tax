@@ -3,6 +3,7 @@
 module Api
   module V1
     class PayrollChecklistRetirementsController < BaseController
+      before_action :set_no_store_cache_headers, only: [ :show, :create ]
       before_action :authenticate_user!
       before_action :require_staff!
       before_action :require_admin!, only: [ :create ]
@@ -49,6 +50,10 @@ module Api
       end
 
       private
+
+      def set_no_store_cache_headers
+        response.headers["Cache-Control"] = "no-store"
+      end
 
       def set_client
         @client = Client.find(params[:client_id])

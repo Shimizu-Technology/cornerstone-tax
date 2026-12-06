@@ -104,9 +104,10 @@ export default function PayrollChecklistRetirementModal({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [onClose, submitting])
 
+  const openCycles = useMemo(() => preflight?.open_payroll_cycles || [], [preflight])
+
   const unfinishedTasks = useMemo(() => {
-    if (!preflight) return []
-    return preflight.open_payroll_cycles.flatMap(cycle =>
+    return openCycles.flatMap(cycle =>
       cycle.tasks
         .filter(task => !task.done)
         .map(task => ({
@@ -117,7 +118,21 @@ export default function PayrollChecklistRetirementModal({
           periodEnd: cycle.period_end,
         }))
     )
-  }, [preflight])
+  }, [openCycles])
+
+  const dispositionCounts = useMemo(() => {
+    let completedInTax = 0
+    let transferredToC03 = 0
+    for (const task of unfinishedTasks) {
+      const disp = stepDrafts[task.id]?.disposition || 'transferred_to_c03'
+      if (disp === 'completed_in_tax') {
+        completedInTax += 1
+      } else {
+        transferredToC03 += 1
+      }
+    }
+    return { completedInTax, transferredToC03 }
+  }, [unfinishedTasks, stepDrafts])
 
   const updateField = <T,>(setter: (val: T) => void, val: T) => {
     setter(val)
@@ -223,7 +238,7 @@ export default function PayrollChecklistRetirementModal({
             type="button"
             onClick={onClose}
             disabled={submitting}
-            className="text-sm font-medium text-primary hover:text-primary-dark px-2 py-1"
+            className="min-h-11 min-w-11 inline-flex items-center justify-center text-sm font-medium text-primary hover:text-primary-dark px-3 py-2 rounded-xl"
           >
             Close
           </button>
@@ -261,7 +276,7 @@ export default function PayrollChecklistRetirementModal({
           ) : (
             <form onSubmit={handleSubmit} className="space-y-5">
               {preflight && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
                   <div className="rounded-xl border border-neutral-warm bg-secondary/40 p-3">
                     <p className="text-xs text-text-muted">Active Payroll Assignments</p>
                     <p className="text-base font-semibold text-primary-dark mt-0.5">{preflight.active_payroll_assignments_count}</p>
@@ -269,6 +284,12 @@ export default function PayrollChecklistRetirementModal({
                   <div className="rounded-xl border border-neutral-warm bg-secondary/40 p-3">
                     <p className="text-xs text-text-muted">Historical Payroll Periods</p>
                     <p className="text-base font-semibold text-primary-dark mt-0.5">{preflight.historical_payroll_cycles_count}</p>
+                  </div>
+                  <div className="rounded-xl border border-neutral-warm bg-secondary/40 p-3">
+                    <p className="text-xs text-text-muted">Open cycles</p>
+                    <p className={`text-base font-semibold mt-0.5 ${openCycles.length > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                      {openCycles.length}
+                    </p>
                   </div>
                   <div className="rounded-xl border border-neutral-warm bg-secondary/40 p-3">
                     <p className="text-xs text-text-muted">Unfinished Open Steps</p>
@@ -371,94 +392,147 @@ export default function PayrollChecklistRetirementModal({
                     value={notes}
                     onChange={e => updateField(setNotes, e.target.value)}
                     placeholder="Optional notes recorded alongside this handoff"
-                    className="w-full px-3 py-2 border border-neutral-warm rounded-xl text-sm"
+                    className="w-full min-h-11 px-3 py-2 border border-neutral-warm rounded-xl text-sm"
                   />
                 </div>
               </div>
 
               <div className="space-y-3 border border-neutral-warm rounded-xl p-4">
                 <div>
-                  <h3 className="text-sm font-semibold text-primary-dark">2. Open Payroll Cycles & Unfinished Steps</h3>
+                  <h3 className="text-sm font-semibold text-primary-dark">2. Open Payroll Cycles &amp; Unfinished Steps</h3>
                   <p className="text-xs text-text-muted mt-0.5">
-                    Every unfinished step in an open Tax payroll cycle must be closed or transferred to C-03 with an owner and proof.
+                    Every open Tax payroll cycle closes on retirement. Account for each unfinished step with an owner and proof; choosing &ldquo;Finish in Tax now&rdquo; marks the step done at handoff.
                   </p>
                 </div>
 
-                {unfinishedTasks.length === 0 ? (
+                {openCycles.length === 0 ? (
                   <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-sm text-emerald-800">
-                    No open unfinished payroll steps remain in Tax. Historical payroll cycles will remain preserved read-only.
+                    No open payroll cycles remain in Tax. Historical payroll cycles will remain preserved read-only.
                   </div>
                 ) : (
-                  <div className="space-y-3">
-                    {unfinishedTasks.map(task => {
-                      const draft = stepDrafts[task.id] || {
-                        disposition: 'transferred_to_c03' as const,
-                        owner: '',
-                        proof: '',
-                        note: '',
-                      }
+                  <div className="space-y-4">
+                    {openCycles.map(cycle => {
+                      const cycleUnfinished = cycle.tasks.filter(task => !task.done)
                       return (
-                        <div key={task.id} className="rounded-xl border border-amber-200 bg-amber-50/40 p-3 space-y-2.5">
+                        <div key={cycle.id} className="rounded-xl border border-neutral-warm bg-secondary/20 p-3.5 space-y-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
-                              <p className="text-sm font-semibold text-primary-dark">
-                                {task.position}. {task.title}
-                              </p>
+                              <p className="text-sm font-semibold text-primary-dark">{cycle.cycle_label}</p>
                               <p className="text-xs text-text-muted">
-                                {task.cycleLabel} ({formatDate(task.periodStart)} – {formatDate(task.periodEnd)}) · Maps to {task.c03_label}
+                                {formatDate(cycle.period_start)} – {formatDate(cycle.period_end)} · {cycle.done_count}/{cycle.total_count} steps done
                               </p>
                             </div>
-                            <span className="px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800">
-                              {task.status}
+                            <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                              cycleUnfinished.length === 0
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}>
+                              {cycleUnfinished.length === 0
+                                ? 'Closes as completed on retirement'
+                                : `${cycleUnfinished.length} unfinished step${cycleUnfinished.length === 1 ? '' : 's'}`}
                             </span>
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                            <div>
-                              <label htmlFor={`step-disp-${task.id}`} className="block text-xs font-medium text-primary-dark mb-1">
-                                Disposition *
-                              </label>
-                              <select
-                                id={`step-disp-${task.id}`}
-                                value={draft.disposition}
-                                onChange={e => updateStepDraft(task.id, {
-                                  disposition: e.target.value as 'transferred_to_c03' | 'completed_in_tax',
-                                })}
-                                className="w-full min-h-10 px-2.5 py-1.5 border border-neutral-warm rounded-lg text-sm bg-white"
-                              >
-                                <option value="transferred_to_c03">Transfer to C-03</option>
-                                <option value="completed_in_tax">Finish in Tax now</option>
-                              </select>
+                          {cycleUnfinished.length === 0 ? (
+                            <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-2.5 text-xs text-emerald-800">
+                              All steps in this open cycle are already done. This open cycle will close as completed on retirement.
                             </div>
-                            <div>
-                              <label htmlFor={`step-owner-${task.id}`} className="block text-xs font-medium text-primary-dark mb-1">
-                                Owner *
-                              </label>
-                              <input
-                                id={`step-owner-${task.id}`}
-                                type="text"
-                                required
-                                value={draft.owner}
-                                onChange={e => updateStepDraft(task.id, { owner: e.target.value })}
-                                placeholder="Staff owner"
-                                className="w-full min-h-10 px-2.5 py-1.5 border border-neutral-warm rounded-lg text-sm bg-white"
-                              />
+                          ) : (
+                            <div className="space-y-3">
+                              {cycleUnfinished.map(task => {
+                                const draft = stepDrafts[task.id] || {
+                                  disposition: 'transferred_to_c03' as const,
+                                  owner: '',
+                                  proof: '',
+                                  note: '',
+                                }
+                                return (
+                                  <div key={task.id} className="rounded-xl border border-amber-200 bg-amber-50/40 p-3 space-y-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div>
+                                        <p className="text-sm font-semibold text-primary-dark">
+                                          {task.position}. {task.title}
+                                        </p>
+                                        <p className="text-xs text-text-muted">
+                                          Maps to {task.c03_label}
+                                        </p>
+                                      </div>
+                                      <span className="px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800">
+                                        {task.status}
+                                      </span>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                      <div>
+                                        <label htmlFor={`step-disp-${task.id}`} className="block text-xs font-medium text-primary-dark mb-1">
+                                          Disposition *
+                                        </label>
+                                        <select
+                                          id={`step-disp-${task.id}`}
+                                          value={draft.disposition}
+                                          onChange={e => updateStepDraft(task.id, {
+                                            disposition: e.target.value as 'transferred_to_c03' | 'completed_in_tax',
+                                          })}
+                                          className="w-full min-h-11 px-2.5 py-2 border border-neutral-warm rounded-lg text-sm bg-white"
+                                        >
+                                          <option value="transferred_to_c03">Transfer to C-03</option>
+                                          <option value="completed_in_tax">Finish in Tax now (marks step done)</option>
+                                        </select>
+                                      </div>
+                                      <div>
+                                        <label htmlFor={`step-owner-${task.id}`} className="block text-xs font-medium text-primary-dark mb-1">
+                                          Owner *
+                                        </label>
+                                        <input
+                                          id={`step-owner-${task.id}`}
+                                          type="text"
+                                          required
+                                          value={draft.owner}
+                                          onChange={e => updateStepDraft(task.id, { owner: e.target.value })}
+                                          placeholder="Staff owner"
+                                          className="w-full min-h-11 px-2.5 py-2 border border-neutral-warm rounded-lg text-sm bg-white"
+                                        />
+                                      </div>
+                                      <div>
+                                        <label htmlFor={`step-proof-${task.id}`} className="block text-xs font-medium text-primary-dark mb-1">
+                                          Proof / C-03 ref *
+                                        </label>
+                                        <input
+                                          id={`step-proof-${task.id}`}
+                                          type="text"
+                                          required
+                                          value={draft.proof}
+                                          onChange={e => updateStepDraft(task.id, { proof: e.target.value })}
+                                          placeholder="Receipt, step ID, or proof"
+                                          className="w-full min-h-11 px-2.5 py-2 border border-neutral-warm rounded-lg text-sm bg-white"
+                                        />
+                                      </div>
+                                    </div>
+
+                                    {draft.disposition === 'completed_in_tax' && (
+                                      <p className="text-xs text-amber-900">
+                                        Finish in Tax now marks this step done at handoff and records the owner and proof in Tax history.
+                                      </p>
+                                    )}
+
+                                    <div>
+                                      <label htmlFor={`step-note-${task.id}`} className="block text-xs font-medium text-primary-dark mb-1">
+                                        Handoff note (optional)
+                                      </label>
+                                      <input
+                                        id={`step-note-${task.id}`}
+                                        type="text"
+                                        value={draft.note}
+                                        onChange={e => updateStepDraft(task.id, { note: e.target.value })}
+                                        placeholder="Optional handoff note shown in preserved history"
+                                        className="w-full min-h-11 px-2.5 py-2 border border-neutral-warm rounded-lg text-sm bg-white"
+                                      />
+                                    </div>
+                                  </div>
+                                )
+                              })}
                             </div>
-                            <div>
-                              <label htmlFor={`step-proof-${task.id}`} className="block text-xs font-medium text-primary-dark mb-1">
-                                Proof / C-03 ref *
-                              </label>
-                              <input
-                                id={`step-proof-${task.id}`}
-                                type="text"
-                                required
-                                value={draft.proof}
-                                onChange={e => updateStepDraft(task.id, { proof: e.target.value })}
-                                placeholder="Receipt, step ID, or proof"
-                                className="w-full min-h-10 px-2.5 py-1.5 border border-neutral-warm rounded-lg text-sm bg-white"
-                              />
-                            </div>
-                          </div>
+                          )}
                         </div>
                       )
                     })}
@@ -466,8 +540,24 @@ export default function PayrollChecklistRetirementModal({
                 )}
               </div>
 
-              <div className="rounded-xl bg-secondary/50 border border-neutral-warm p-3 text-xs text-text-muted">
-                Non-payroll operations (Bookkeeping, Compliance, General, Custom) and the Daily Task Board stay active for this client.
+              <div className="rounded-xl bg-amber-50 border border-amber-300 p-3.5 text-xs text-amber-950 space-y-1.5" role="note">
+                <p className="font-semibold text-amber-950">
+                  Irreversible retirement — this cannot be undone.
+                </p>
+                <ul className="list-disc pl-4 space-y-0.5 text-amber-900">
+                  <li>
+                    {openCycles.length} open payroll cycle{openCycles.length === 1 ? '' : 's'} will close on retirement.
+                  </li>
+                  <li>
+                    {preflight?.active_payroll_assignments_count ?? 0} active payroll assignment{(preflight?.active_payroll_assignments_count ?? 0) === 1 ? '' : 's'} will be paused with auto-generation disabled.
+                  </li>
+                  <li>
+                    {dispositionCounts.completedInTax} step{dispositionCounts.completedInTax === 1 ? '' : 's'} will finish in Tax now (marked done at handoff) and {dispositionCounts.transferredToC03} step{dispositionCounts.transferredToC03 === 1 ? '' : 's'} will transfer to C-03.
+                  </li>
+                  <li>
+                    Non-payroll operations (Bookkeeping, Compliance, General, Custom) and the Daily Task Board stay active for this client.
+                  </li>
+                </ul>
               </div>
 
               <div className="flex flex-wrap justify-end gap-2 pt-1">

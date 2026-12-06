@@ -188,15 +188,53 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
          headers: auth_headers_for(admin)
   end
 
-  describe "authorization and preflight" do
-    it "allows staff to read preflight but restricts retiring to admins" do
+  describe "authorization, authentication, and Cache-Control headers" do
+    it "rejects unauthenticated requests with 401 across retirement and admin-only fenced endpoints" do
+      next_start = Date.current.beginning_of_month + 14.days
+      next_end = next_start + 13.days
+
+      get "/api/v1/clients/#{live_ready_client.id}/payroll_checklist_retirement"
+      expect(response).to have_http_status(:unauthorized)
+      expect(response.headers["Cache-Control"]).to include("no-store")
+
+      post "/api/v1/clients/#{live_ready_client.id}/payroll_checklist_retirement",
+           params: { retirement: { c03_verified_by: "Anon" } }.to_json,
+           headers: { "Content-Type" => "application/json" }
+      expect(response).to have_http_status(:unauthorized)
+      expect(response.headers["Cache-Control"]).to include("no-store")
+
+      post "/api/v1/payroll_checklists/periods/#{completed_historical_cycle.id}/reopen"
+      expect(response).to have_http_status(:unauthorized)
+
+      post "/api/v1/clients/#{live_ready_client.id}/operation_cycles/generate",
+           params: { operation_template_id: payroll_template.id, period_start: next_start.iso8601, period_end: next_end.iso8601 }.to_json,
+           headers: { "Content-Type" => "application/json" }
+      expect(response).to have_http_status(:unauthorized)
+
+      post "/api/v1/clients/#{live_ready_client.id}/operation_assignments",
+           params: { assignment: { operation_template_id: alt_payroll_template.id } }.to_json,
+           headers: { "Content-Type" => "application/json" }
+      expect(response).to have_http_status(:unauthorized)
+
+      patch "/api/v1/client_operation_assignments/#{live_payroll_assignment.id}",
+            params: { assignment: { assignment_status: "paused" } }.to_json,
+            headers: { "Content-Type" => "application/json" }
+      expect(response).to have_http_status(:unauthorized)
+    end
+
+    it "allows staff to read preflight with Cache-Control: no-store but forbids portal clients and non-admin writes" do
+      next_start = Date.current.beginning_of_month + 14.days
+      next_end = next_start + 13.days
+
       stub_clerk_for(client_user)
       get "/api/v1/clients/#{live_ready_client.id}/payroll_checklist_retirement", headers: auth_headers_for(client_user)
       expect(response).to have_http_status(:forbidden)
+      expect(response.headers["Cache-Control"]).to include("no-store")
 
       stub_clerk_for(employee)
       get "/api/v1/clients/#{live_ready_client.id}/payroll_checklist_retirement", headers: auth_headers_for(employee)
       expect(response).to have_http_status(:ok)
+      expect(response.headers["Cache-Control"]).to include("no-store")
       body = JSON.parse(response.body)
       expect(body["status"]).to eq("pending")
       expect(body["outstanding_steps_count"]).to eq(6)
@@ -205,12 +243,30 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
            params: { retirement: { c03_verified_by: "Kami" } }.to_json,
            headers: auth_headers_for(employee)
       expect(response).to have_http_status(:forbidden)
+      expect(response.headers["Cache-Control"]).to include("no-store")
+
+      post "/api/v1/payroll_checklists/periods/#{completed_historical_cycle.id}/reopen", headers: auth_headers_for(employee)
+      expect(response).to have_http_status(:forbidden)
+
+      post "/api/v1/clients/#{live_ready_client.id}/operation_cycles/generate",
+           params: { operation_template_id: payroll_template.id, period_start: next_start.iso8601, period_end: next_end.iso8601 }.to_json,
+           headers: auth_headers_for(employee)
+      expect(response).to have_http_status(:forbidden)
+
+      post "/api/v1/clients/#{live_ready_client.id}/operation_assignments",
+           params: { assignment: { operation_template_id: alt_payroll_template.id } }.to_json,
+           headers: auth_headers_for(employee)
+      expect(response).to have_http_status(:forbidden)
+
+      patch "/api/v1/client_operation_assignments/#{live_payroll_assignment.id}",
+            params: { assignment: { assignment_status: "paused" } }.to_json,
+            headers: auth_headers_for(employee)
+      expect(response).to have_http_status(:forbidden)
     end
   end
 
-  describe "client-by-client rehearsal (live-ready retired vs pending active)" do
-    it "retires the live-ready client, fences every payroll write path, preserves history, and keeps pending client + non-payroll + daily tasks working" do
-      # 1. Refuses retirement when open steps are not accounted for
+  describe "retirement validation, idempotency, and Cache-Control" do
+    it "refuses retirement when open steps are unaccounted and supports deterministic idempotent replay" do
       stub_clerk_for(admin)
       post "/api/v1/clients/#{live_ready_client.id}/payroll_checklist_retirement",
            params: {
@@ -224,19 +280,19 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
            headers: auth_headers_for(admin)
 
       expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.headers["Cache-Control"]).to include("no-store")
       err_body = JSON.parse(response.body)
       expect(err_body["code"]).to eq("open_payroll_steps_unaccounted")
       expect(err_body["unaccounted_steps"].size).to eq(6)
 
-      # 2. Retire after accounting for open cycle & unfinished steps
       retire_live_ready_client!(idempotency_key: "rehearsal-key-1")
       expect(response).to have_http_status(:created)
+      expect(response.headers["Cache-Control"]).to include("no-store")
       retired_body = JSON.parse(response.body)
       expect(retired_body["idempotent_replay"]).to be(false)
       expect(retired_body.dig("retirement", "payroll_run_board_url")).to eq("https://payroll.cornerstone.example/app/client-inbox?client=88")
       expect(retired_body.dig("retirement", "transferred_steps_count")).to eq(5)
 
-      # 3. Repeated retirement with same idempotency_key returns single deterministic outcome
       post "/api/v1/clients/#{live_ready_client.id}/payroll_checklist_retirement",
            params: {
              retirement: {
@@ -258,9 +314,9 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
            }.to_json,
            headers: auth_headers_for(admin)
       expect(response).to have_http_status(:ok)
+      expect(response.headers["Cache-Control"]).to include("no-store")
       expect(JSON.parse(response.body)["idempotent_replay"]).to be(true)
 
-      # Repeated retirement with no key returns 409 Conflict with existing recorded outcome
       post "/api/v1/clients/#{live_ready_client.id}/payroll_checklist_retirement",
            params: {
              retirement: {
@@ -271,9 +327,18 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
            }.to_json,
            headers: auth_headers_for(admin)
       expect(response).to have_http_status(:conflict)
+      expect(response.headers["Cache-Control"]).to include("no-store")
       expect(JSON.parse(response.body)["code"]).to eq("payroll_checklist_already_retired")
+    end
+  end
 
-      # 4. Payroll Checklist Board separates retired client (read-only history + C-03 pointer) from pending client (active)
+  describe "post-retirement behavior" do
+    before do
+      retire_live_ready_client!(idempotency_key: "post-retire-setup")
+      expect(response).to have_http_status(:created)
+    end
+
+    it "separates retired clients on the board and preserves read-only historical views" do
       stub_clerk_for(employee)
       get "/api/v1/payroll_checklists/board?start=#{Date.current.beginning_of_month}&end=#{Date.current.end_of_month}",
           headers: auth_headers_for(employee)
@@ -287,7 +352,6 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
       expect(retired_entry["historical_periods_count"]).to eq(2)
       expect(retired_entry.dig("retirement", "payroll_run_board_url")).to eq("https://payroll.cornerstone.example/app/client-inbox?client=88")
 
-      # 5. Historical reads remain intact & marked read_only for retired client
       get "/api/v1/payroll_checklists/periods/#{open_payroll_cycle.id}", headers: auth_headers_for(employee)
       expect(response).to have_http_status(:ok)
       period_detail = JSON.parse(response.body)
@@ -301,7 +365,6 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
       expect(response).to have_http_status(:ok)
       expect(JSON.parse(response.body).dig("client", "payroll_checklist_retirement", "c03_verification_reference")).to eq("C03-VERIFIED-HARBOR-88")
 
-      # Active operation_tasks queue excludes retired payroll tasks; include_done=true preserves historical reads
       get "/api/v1/operation_tasks?client_id=#{live_ready_client.id}", headers: auth_headers_for(employee)
       expect(response).to have_http_status(:ok)
       expect(JSON.parse(response.body)["operation_tasks"]).to be_empty
@@ -311,14 +374,14 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
       historical_tasks = JSON.parse(response.body)["operation_tasks"]
       expect(historical_tasks).not_to be_empty
       expect(historical_tasks.all? { |t| t["read_only"] == true }).to be(true)
+    end
 
-      # 6. EVERY payroll write path is fenced with 409 Conflict for retired client
+    it "fences payroll checklist period and item write endpoints with 409 payroll_checklist_retired" do
       stub_clerk_for(admin)
       next_start = Date.current.beginning_of_month + 14.days
       next_end = next_start + 13.days
       payroll_task = open_payroll_cycle.operation_tasks.ordered.second
 
-      # 6a. Manual payroll checklist period creation
       expect {
         post "/api/v1/payroll_checklists/periods",
              params: { client_id: live_ready_client.id, start: next_start.iso8601, end: next_end.iso8601 }.to_json,
@@ -327,7 +390,6 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
       expect(response).to have_http_status(:conflict)
       expect(JSON.parse(response.body)["code"]).to eq("payroll_checklist_retired")
 
-      # 6b. Period complete & reopen
       post "/api/v1/payroll_checklists/periods/#{open_payroll_cycle.id}/complete", headers: auth_headers_for(admin)
       expect(response).to have_http_status(:conflict)
       expect(JSON.parse(response.body)["code"]).to eq("payroll_checklist_retired")
@@ -336,7 +398,6 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
       expect(response).to have_http_status(:conflict)
       expect(JSON.parse(response.body)["code"]).to eq("payroll_checklist_retired")
 
-      # 6c. Direct payroll checklist item toggle & update
       patch "/api/v1/payroll_checklists/items/#{payroll_task.id}/toggle",
             params: { done: true }.to_json,
             headers: auth_headers_for(admin)
@@ -348,8 +409,15 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
             headers: auth_headers_for(admin)
       expect(response).to have_http_status(:conflict)
       expect(payroll_task.reload.notes).to be_nil
+    end
 
-      # 6d. Direct operation_cycles#generate (by template_id and by assignment_id)
+    it "fences operation_cycles#generate and operation_tasks write endpoints with 409 payroll_checklist_retired" do
+      stub_clerk_for(admin)
+      next_start = Date.current.beginning_of_month + 14.days
+      next_end = next_start + 13.days
+      payroll_task = open_payroll_cycle.operation_tasks.ordered.second
+      done_payroll_task = open_payroll_cycle.operation_tasks.ordered.first
+
       post "/api/v1/clients/#{live_ready_client.id}/operation_cycles/generate",
            params: { operation_template_id: payroll_template.id, period_start: next_start.iso8601, period_end: next_end.iso8601 }.to_json,
            headers: auth_headers_for(admin)
@@ -360,52 +428,111 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
            params: { client_operation_assignment_id: live_payroll_assignment.id, period_start: next_start.iso8601, period_end: next_end.iso8601 }.to_json,
            headers: auth_headers_for(admin)
       expect(response).to have_http_status(:conflict)
+      expect(JSON.parse(response.body)["code"]).to eq("payroll_checklist_retired")
 
-      # 6e. Direct operation_tasks update / complete / reopen
       patch "/api/v1/operation_tasks/#{payroll_task.id}",
             params: { operation_task: { status: "in_progress", notes: "Late edit" } }.to_json,
             headers: auth_headers_for(admin)
       expect(response).to have_http_status(:conflict)
+      expect(JSON.parse(response.body)["code"]).to eq("payroll_checklist_retired")
 
       post "/api/v1/operation_tasks/#{payroll_task.id}/complete",
            params: { evidence_note: "Late complete" }.to_json,
            headers: auth_headers_for(admin)
       expect(response).to have_http_status(:conflict)
+      expect(JSON.parse(response.body)["code"]).to eq("payroll_checklist_retired")
 
-      done_payroll_task = open_payroll_cycle.operation_tasks.ordered.first
       post "/api/v1/operation_tasks/#{done_payroll_task.id}/reopen", headers: auth_headers_for(admin)
       expect(response).to have_http_status(:conflict)
+      expect(JSON.parse(response.body)["code"]).to eq("payroll_checklist_retired")
       expect(done_payroll_task.reload.status).to eq("done")
+    end
 
-      # 6f. Client operation assignments create & update for payroll templates
+    it "fences payroll assignment create, update, and non-payroll-to-payroll template switch with 409 payroll_checklist_retired" do
+      stub_clerk_for(admin)
+
       post "/api/v1/clients/#{live_ready_client.id}/operation_assignments",
            params: { assignment: { operation_template_id: alt_payroll_template.id, assignment_status: "active" } }.to_json,
            headers: auth_headers_for(admin)
       expect(response).to have_http_status(:conflict)
+      expect(JSON.parse(response.body)["code"]).to eq("payroll_checklist_retired")
 
       patch "/api/v1/client_operation_assignments/#{live_payroll_assignment.id}",
             params: { assignment: { assignment_status: "active", auto_generate: true } }.to_json,
             headers: auth_headers_for(admin)
       expect(response).to have_http_status(:conflict)
+      expect(JSON.parse(response.body)["code"]).to eq("payroll_checklist_retired")
       expect(live_payroll_assignment.reload.assignment_status).to eq("paused")
 
-      # 6g. Automatic generation (Job, Service, and EnsurePayrollChecklistPeriodsService)
-      auto_run_date = next_start
-      AutoGenerateOperationCyclesJob.perform_now(run_date: auto_run_date, generated_by_id: admin.id)
+      # Attempting to switch an existing non-payroll assignment onto a payroll template must hit the 409 fence
+      patch "/api/v1/client_operation_assignments/#{live_bookkeeping_assignment.id}",
+            params: { assignment: { operation_template_id: alt_payroll_template.id } }.to_json,
+            headers: auth_headers_for(admin)
+      expect(response).to have_http_status(:conflict)
+      expect(JSON.parse(response.body)["code"]).to eq("payroll_checklist_retired")
+      expect(live_bookkeeping_assignment.reload.operation_template_id).to eq(bookkeeping_template.id)
+    end
 
-      # Retired client gets ZERO new payroll cycles, but DOES get its monthly bookkeeping cycle!
+    it "refuses reclassifying a payroll template away from payroll while retired clients reference it" do
+      stub_clerk_for(admin)
+
+      # Referenced by retired client via assignment + cycles
+      patch "/api/v1/operation_templates/#{payroll_template.id}",
+            params: { operation_template: { category: "bookkeeping" } }.to_json,
+            headers: auth_headers_for(admin)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(JSON.parse(response.body)["error"]).to include("cannot be changed from payroll while retired clients reference this template")
+      expect(payroll_template.reload.category).to eq("payroll")
+
+      # Referenced by retired client via cycle only (no assignment)
+      cycle_only_template = OperationTemplate.create!(
+        name: "Cycle-Only Payroll #{SecureRandom.hex(4)}",
+        category: "payroll",
+        recurrence_type: "biweekly",
+        auto_generate: false,
+        is_active: true,
+        created_by: admin
+      )
+      OperationCycle.insert!({
+        client_id: live_ready_client.id,
+        operation_template_id: cycle_only_template.id,
+        period_start: Date.current.beginning_of_month - 60.days,
+        period_end: Date.current.beginning_of_month - 47.days,
+        cycle_label: "Historical Cycle Only",
+        generation_mode: "manual",
+        status: "completed",
+        created_at: Time.current,
+        updated_at: Time.current
+      })
+
+      patch "/api/v1/operation_templates/#{cycle_only_template.id}",
+            params: { operation_template: { category: "general" } }.to_json,
+            headers: auth_headers_for(admin)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(cycle_only_template.reload.category).to eq("payroll")
+
+      # Unreferenced payroll template can still be reclassified
+      patch "/api/v1/operation_templates/#{alt_payroll_template.id}",
+            params: { operation_template: { category: "custom" } }.to_json,
+            headers: auth_headers_for(admin)
+      expect(response).to have_http_status(:ok)
+      expect(alt_payroll_template.reload.category).to eq("custom")
+    end
+
+    it "skips retired clients in automatic payroll generation while still generating pending payroll and retired non-payroll cycles" do
+      next_start = Date.current.beginning_of_month + 14.days
+      AutoGenerateOperationCyclesJob.perform_now(run_date: next_start, generated_by_id: admin.id)
+
       expect(
         live_ready_client.operation_cycles.joins(:operation_template).where(operation_templates: { category: "payroll" }).count
       ).to eq(2)
       expect(
         live_ready_client.operation_cycles.where(operation_template: bookkeeping_template).count
       ).to eq(1)
-      # Pending client DOES get its auto-generated payroll cycle!
       expect(
         pending_client.operation_cycles.where(operation_template: payroll_template).count
       ).to eq(1)
 
-      # EnsurePayrollChecklistPeriodsService skips retired client even if passed directly
       expect {
         EnsurePayrollChecklistPeriodsService.new(
           assignments: ClientOperationAssignment.where(id: live_payroll_assignment.id),
@@ -413,8 +540,12 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
           generated_by: admin
         ).call
       }.not_to change(OperationCycle, :count)
+    end
 
-      # 7. Pending client can still use the old payroll checklist normally
+    it "keeps pending clients, non-payroll operations, and the Daily Task Board working normally" do
+      next_start = Date.current.beginning_of_month + 14.days
+
+      # Pending client uses old payroll checklist normally
       stub_clerk_for(employee)
       post "/api/v1/payroll_checklists/periods",
            params: {
@@ -438,8 +569,9 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
       expect(response).to have_http_status(:ok)
       expect(JSON.parse(response.body).dig("item", "done")).to be(true)
 
-      # 8. Non-payroll operations work normally for the retired client
+      # Non-payroll operations work normally for the retired client
       stub_clerk_for(admin)
+      AutoGenerateOperationCyclesJob.perform_now(run_date: next_start, generated_by_id: admin.id)
       bookkeeping_cycle = live_ready_client.operation_cycles.find_by!(operation_template: bookkeeping_template)
       bookkeeping_task = bookkeeping_cycle.operation_tasks.first
 
@@ -454,7 +586,7 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
       expect(response).to have_http_status(:ok)
       expect(bookkeeping_task.reload.status).to eq("done")
 
-      # 9. Everyday Daily Task Board works normally for the retired client
+      # Everyday Daily Task Board works normally for the retired client
       stub_clerk_for(employee)
       post "/api/v1/daily_tasks",
            params: {

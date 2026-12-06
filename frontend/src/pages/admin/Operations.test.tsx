@@ -166,8 +166,106 @@ describe('OperationsPage', () => {
     expect(screen.getByText('1 moved to Payroll Run Board')).toBeInTheDocument()
     expect(screen.getByText(/C03-HF-LIVE-88/)).toBeInTheDocument()
 
-    const payrollLinks = screen.getAllByRole('link', { name: /Open Payroll Run Board/i })
+    const payrollLinks = screen.getAllByRole('link', { name: /Open Payroll Run Board \(opens in new tab\)/i })
     expect(payrollLinks.some(link => link.getAttribute('href') === 'https://payroll.cornerstone.example/app/client-inbox?client=88')).toBe(true)
+    for (const link of payrollLinks) {
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+      expect(link).toHaveAttribute('target', '_blank')
+    }
+
+    // Non-payroll / Daily Task Board continuity link stays accessible
+    const dailyTaskLink = screen.getByRole('link', { name: /Daily Task Board/i })
+    expect(dailyTaskLink).toHaveAttribute('href', '/admin/tasks')
+    expect(screen.getByText(/non-payroll operations and Daily Tasks stay active in Tax/i)).toBeInTheDocument()
+  })
+
+  it('rejects unsafe javascript: URLs and renders non-link fallback text', async () => {
+    apiMocks.getPayrollChecklistBoard.mockResolvedValueOnce({
+      data: {
+        periods: [{ start: '2026-02-01', end: '2026-02-14', label: 'Feb 1–14' }],
+        rows: [],
+        retired_clients: [
+          {
+            client_id: 401,
+            client_name: 'Harbor Finch LLC',
+            retirement: {
+              id: 77,
+              client_id: 401,
+              retired_at: '2026-12-06T10:00:00Z',
+              retired_by: { id: 1, name: 'Dafne Admin' },
+              c03_verified_at: '2026-12-06T09:30:00Z',
+              c03_verified_by: 'Dafne Admin',
+              c03_verification_reference: 'C03-UNSAFE-URL',
+              payroll_company_id: '88',
+              payroll_run_board_url: 'javascript:alert(1)',
+              payroll_run_board_label: 'Cornerstone Payroll → Client Inbox → Payroll Run Board',
+              notes: null,
+              open_cycles_disposition: [],
+              open_cycles_accounted_count: 0,
+              transferred_steps_count: 0,
+              completed_at_handoff_steps_count: 0,
+            },
+            historical_periods_count: 0,
+            historical_periods: [],
+          },
+        ],
+        handoff_summary: {
+          pending_count: 0,
+          retired_count: 1,
+          payroll_run_board_url: 'javascript:alert(2)',
+          payroll_run_board_label: 'Cornerstone Payroll → Client Inbox → Payroll Run Board',
+        },
+      },
+    })
+
+    renderPage()
+
+    await waitFor(() => {
+      expect(screen.getByText('Harbor Finch LLC')).toBeInTheDocument()
+    })
+
+    expect(screen.queryByRole('link', { name: /Open Payroll Run Board/i })).not.toBeInTheDocument()
+    expect(document.querySelector('a[href^="javascript:"]')).toBeNull()
+    expect(screen.getAllByText('Cornerstone Payroll → Client Inbox → Payroll Run Board').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByRole('link', { name: /Daily Task Board/i })).toHaveAttribute('href', '/admin/tasks')
+  })
+
+  it('reloads board and period and displays Payroll Run Board banner on stale-tab 409 payroll_checklist_retired', async () => {
+    apiMocks.togglePayrollChecklistItem.mockResolvedValueOnce({
+      status: 409,
+      code: 'payroll_checklist_retired',
+      error: 'Payroll checklist has been retired for this client; manage payroll runs in Cornerstone Payroll Run Board',
+      payroll_run_board_url: 'https://payroll.cornerstone.example/app/client-inbox?client=301',
+      payroll_run_board_label: 'Cornerstone Payroll → Client Inbox → Payroll Run Board',
+    })
+
+    renderPage()
+
+    await waitFor(() => {
+      expect(screen.getByText('1/3')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByText('1/3'))
+    await waitFor(() => {
+      expect(screen.getByRole('checkbox')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('checkbox'))
+
+    await waitFor(() => {
+      expect(apiMocks.getPayrollChecklistBoard).toHaveBeenCalledTimes(2)
+      expect(apiMocks.getPayrollChecklistPeriod).toHaveBeenCalledTimes(2)
+      expect(screen.getAllByRole('alert').length).toBeGreaterThanOrEqual(1)
+    })
+
+    const conflictLinks = screen.getAllByRole('link', { name: /Open Payroll Run Board \(opens in new tab\)/i })
+    expect(
+      conflictLinks.some(
+        link =>
+          link.getAttribute('href') === 'https://payroll.cornerstone.example/app/client-inbox?client=301' &&
+          link.getAttribute('rel') === 'noopener noreferrer'
+      )
+    ).toBe(true)
   })
 
   it('opens period drawer and shows writable checklist steps for pending clients', async () => {

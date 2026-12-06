@@ -161,4 +161,94 @@ RSpec.describe "Payroll checklist retirement concurrency", type: :service do
       expect(ClientPayrollChecklistRetirement.exists?(client_id: client.id)).to be(false)
     end
   end
+
+  it "serializes retirement against a direct payroll task write through the PayrollChecklistRetirable fence" do
+    verified_at = Time.current.change(usec: 0)
+    period_start = Date.current.beginning_of_month
+    period_end = period_start + 13.days
+
+    cycle = GenerateOperationCycleService.new(
+      client: client,
+      operation_template: payroll_template,
+      assignment: assignment,
+      period_start: period_start,
+      period_end: period_end,
+      generation_mode: "manual",
+      generated_by: admin
+    ).call.cycle
+    task = cycle.operation_tasks.ordered.first
+
+    fence_harness_class = Class.new do
+      include PayrollChecklistRetirable
+
+      attr_reader :rendered_status, :rendered_json
+
+      def render(json:, status:)
+        @rendered_json = json
+        @rendered_status = status
+      end
+
+      def complete_task(task_id, actor)
+        target_task = OperationTask.includes(:client).find(task_id)
+        outcome = with_payroll_write_fence(target_task.client) do
+          target_task.reload
+          target_task.update!(status: "done", completed_at: Time.current, completed_by: actor)
+          { ok: true }
+        end
+        outcome || { ok: false, status: @rendered_status, json: @rendered_json }
+      end
+    end
+
+    retire_result = nil
+    write_result = nil
+
+    while_holding(-> { Client.lock.find(client.id) }) do
+      t1 = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          retire_result = PayrollChecklistRetirementService.new(
+            client: Client.find(client.id),
+            retired_by: admin,
+            c03_verified_at: verified_at,
+            c03_verified_by: "Dafne Admin",
+            c03_verification_reference: "C03-RACE-WRITE",
+            step_dispositions: [
+              {
+                operation_task_id: task.id,
+                disposition: "transferred_to_c03",
+                owner: "Dafne Admin",
+                proof: "C-03 Run Board #race"
+              }
+            ]
+          ).call
+        end
+      end
+
+      t2 = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          write_result = fence_harness_class.new.complete_task(task.id, admin)
+        end
+      end
+
+      expect(wait_for_lock_waiters(2, timeout: 10)).to be(true)
+      @threads = [ t1, t2 ]
+    end
+
+    @threads.each(&:join)
+
+    # Whichever transaction acquired Client.lock! first:
+    # - Retirement won first -> direct write rejected with 409 payroll_checklist_retired; task stays not_started.
+    # - Direct write won first -> task completed as done; retirement rejected (task already completed) with no retirement row.
+    if retire_result.success?
+      expect(write_result[:ok]).to be(false)
+      expect(write_result[:status]).to eq(:conflict)
+      expect(write_result.dig(:json, :code)).to eq("payroll_checklist_retired")
+      expect(task.reload.status).to eq("not_started")
+      expect(cycle.reload.status).to eq("cancelled")
+    else
+      expect(write_result[:ok]).to be(true)
+      expect(retire_result.code).to eq("open_payroll_steps_unaccounted")
+      expect(task.reload.status).to eq("done")
+      expect(ClientPayrollChecklistRetirement.exists?(client_id: client.id)).to be(false)
+    end
+  end
 end

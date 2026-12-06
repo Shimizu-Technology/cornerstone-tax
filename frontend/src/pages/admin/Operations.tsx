@@ -8,6 +8,7 @@ import type {
   PayrollChecklistRetiredClientEntry,
 } from '../../lib/api'
 import { formatDate, formatDateISO } from '../../lib/dateUtils'
+import { getSafeExternalUrl } from '../../lib/safeExternalUrl'
 import PayrollChecklistRetirementModal from '../../components/admin/PayrollChecklistRetirementModal'
 
 interface SelectedCell {
@@ -27,14 +28,10 @@ function addDaysToIsoDate(isoDate: string, days: number): string {
   return formatDateISO(date)
 }
 
-function isSafeExternalUrl(raw?: string | null): raw is string {
-  if (!raw) return false
-  try {
-    const parsed = new URL(raw)
-    return parsed.protocol === 'https:' || (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))
-  } catch {
-    return false
-  }
+interface RetiredConflictBanner {
+  message: string
+  boardUrl: string | null
+  boardLabel: string
 }
 
 export default function OperationsPage() {
@@ -60,6 +57,7 @@ export default function OperationsPage() {
   const [compactMode, setCompactMode] = useState(false)
   const [expandedItemDetails, setExpandedItemDetails] = useState<Record<number, boolean>>({})
   const [retiringClient, setRetiringClient] = useState<{ id: number; name: string } | null>(null)
+  const [retiredConflictBanner, setRetiredConflictBanner] = useState<RetiredConflictBanner | null>(null)
 
   const [itemDrafts, setItemDrafts] = useState<Record<number, { note: string; proof_url: string }>>({})
 
@@ -138,6 +136,48 @@ export default function OperationsPage() {
     }
   }, [])
 
+  const handleRetiredWriteConflict = useCallback(async (
+    result: {
+      status?: number
+      code?: string
+      error?: string
+      payroll_run_board_url?: string | null
+      payroll_run_board_label?: string
+      retirement?: { payroll_run_board_url?: string | null; payroll_run_board_label?: string } | null
+    },
+    periodId?: number | null,
+  ) => {
+    if (result.status !== 409) return false
+
+    if (result.code === 'payroll_checklist_retired') {
+      setDrawerError(null)
+      setRetiredConflictBanner({
+        message: result.error || 'Payroll checklist has been retired for this client. The board has been refreshed with the latest status.',
+        boardUrl:
+          result.payroll_run_board_url ??
+          result.retirement?.payroll_run_board_url ??
+          board?.handoff_summary?.payroll_run_board_url ??
+          null,
+        boardLabel:
+          result.payroll_run_board_label ||
+          result.retirement?.payroll_run_board_label ||
+          board?.handoff_summary?.payroll_run_board_label ||
+          'Cornerstone Payroll → Client Inbox → Payroll Run Board',
+      })
+      await loadBoard()
+      if (periodId) {
+        await loadPeriodDetail(periodId)
+      }
+      return true
+    }
+
+    await loadBoard()
+    if (periodId) {
+      await loadPeriodDetail(periodId)
+    }
+    return false
+  }, [board, loadBoard, loadPeriodDetail])
+
   const createPeriodForCell = useCallback(async (cell: SelectedCell) => {
     if (cell.readOnly) return null
     setCreatingPeriod(true)
@@ -153,9 +193,9 @@ export default function OperationsPage() {
         return result.data.period.id
       }
       if (result.error) {
-        setDrawerError(result.error)
-        if (result.status === 409) {
-          await loadBoard()
+        const handledRetired = await handleRetiredWriteConflict(result, null)
+        if (!handledRetired) {
+          setDrawerError(result.error)
         }
       }
       return null
@@ -166,7 +206,7 @@ export default function OperationsPage() {
     } finally {
       setCreatingPeriod(false)
     }
-  }, [loadBoard])
+  }, [handleRetiredWriteConflict, loadBoard])
 
   const openCell = async (cell: SelectedCell) => {
     setSelectedCell(cell)
@@ -205,13 +245,6 @@ export default function OperationsPage() {
     setDrawerError(null)
   }
 
-  const handleRetiredWriteConflict = async (periodId?: number | null) => {
-    await loadBoard()
-    if (periodId) {
-      await loadPeriodDetail(periodId)
-    }
-  }
-
   const handleToggleItem = async (item: ChecklistItem, done: boolean) => {
     if (periodDetail?.read_only) return
     setSavingItemId(item.id)
@@ -219,9 +252,9 @@ export default function OperationsPage() {
     try {
       const result = await api.togglePayrollChecklistItem(item.id, done)
       if (result.error) {
-        setDrawerError(result.error)
-        if (result.status === 409) {
-          await handleRetiredWriteConflict(selectedCell?.periodId)
+        const handledRetired = await handleRetiredWriteConflict(result, selectedCell?.periodId)
+        if (!handledRetired) {
+          setDrawerError(result.error)
         }
       } else if (selectedCell?.periodId) {
         await loadPeriodDetail(selectedCell.periodId)
@@ -265,9 +298,9 @@ export default function OperationsPage() {
         proof_url: draft.proof_url || undefined,
       })
       if (result.error) {
-        setDrawerError(result.error)
-        if (result.status === 409) {
-          await handleRetiredWriteConflict(selectedCell?.periodId)
+        const handledRetired = await handleRetiredWriteConflict(result, selectedCell?.periodId)
+        if (!handledRetired) {
+          setDrawerError(result.error)
         }
       } else if (selectedCell?.periodId) {
         await loadPeriodDetail(selectedCell.periodId)
@@ -287,9 +320,9 @@ export default function OperationsPage() {
     try {
       const result = await api.completePayrollChecklistPeriod(selectedCell.periodId)
       if (result.error) {
-        setDrawerError(result.error)
-        if (result.status === 409) {
-          await handleRetiredWriteConflict(selectedCell.periodId)
+        const handledRetired = await handleRetiredWriteConflict(result, selectedCell.periodId)
+        if (!handledRetired) {
+          setDrawerError(result.error)
         }
       } else {
         await loadPeriodDetail(selectedCell.periodId)
@@ -310,9 +343,9 @@ export default function OperationsPage() {
     try {
       const result = await api.reopenPayrollChecklistPeriod(selectedCell.periodId)
       if (result.error) {
-        setDrawerError(result.error)
-        if (result.status === 409) {
-          await handleRetiredWriteConflict(selectedCell.periodId)
+        const handledRetired = await handleRetiredWriteConflict(result, selectedCell.periodId)
+        if (!handledRetired) {
+          setDrawerError(result.error)
         }
       } else {
         await loadPeriodDetail(selectedCell.periodId)
@@ -353,9 +386,9 @@ export default function OperationsPage() {
         } : prev)
         await loadPeriodDetail(result.data.period.id)
       } else if (result.error) {
-        setDrawerError(result.error)
-        if (result.status === 409) {
-          await handleRetiredWriteConflict(selectedCell.periodId)
+        const handledRetired = await handleRetiredWriteConflict(result, selectedCell.periodId)
+        if (!handledRetired) {
+          setDrawerError(result.error)
         }
       }
     } catch (err) {
@@ -384,6 +417,9 @@ export default function OperationsPage() {
   const handoffSummary = board?.handoff_summary
   const drawerReadOnly = Boolean(periodDetail?.read_only || selectedCell?.readOnly)
   const drawerRetirement = periodDetail?.retirement || null
+  const summaryBoardUrl = getSafeExternalUrl(handoffSummary?.payroll_run_board_url)
+  const drawerBoardUrl = getSafeExternalUrl(drawerRetirement?.payroll_run_board_url)
+  const conflictBoardUrl = getSafeExternalUrl(retiredConflictBanner?.boardUrl)
 
   return (
     <div className="space-y-6">
@@ -391,29 +427,43 @@ export default function OperationsPage() {
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-primary-dark tracking-tight">Payroll Checklist Board</h1>
           <p className="text-text-muted mt-1">
-            Active rows track clients pending C-03 Payroll Run Board cutover. Moved clients stay below as read-only history.
+            Active rows track clients pending C-03 Payroll Run Board cutover. Moved clients stay below as read-only history, while non-payroll operations and Daily Tasks stay active in Tax.
           </p>
         </div>
-        {handoffSummary && (
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 font-medium">
-              {handoffSummary.pending_count} pending in Tax
-            </span>
-            <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-medium">
-              {handoffSummary.retired_count} moved to Payroll Run Board
-            </span>
-            {isSafeExternalUrl(handoffSummary.payroll_run_board_url) && (
-              <a
-                href={handoffSummary.payroll_run_board_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-9 inline-flex items-center px-3 py-1.5 rounded-lg bg-primary text-white font-medium hover:bg-primary-dark"
-              >
-                Open Payroll Run Board ↗
-              </a>
-            )}
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <Link
+            to="/admin/tasks"
+            className="min-h-11 inline-flex items-center px-3.5 py-2 rounded-lg border border-neutral-warm bg-white text-primary-dark font-medium hover:bg-secondary"
+          >
+            Daily Task Board
+          </Link>
+          {handoffSummary && (
+            <>
+              <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 font-medium">
+                {handoffSummary.pending_count} pending in Tax
+              </span>
+              <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-medium">
+                {handoffSummary.retired_count} moved to Payroll Run Board
+              </span>
+              {summaryBoardUrl ? (
+                <a
+                  href={summaryBoardUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-11 inline-flex items-center px-3.5 py-2 rounded-lg bg-primary text-white font-medium hover:bg-primary-dark"
+                >
+                  Open Payroll Run Board{' '}
+                  <span aria-hidden="true">↗</span>
+                  <span className="sr-only"> (opens in new tab)</span>
+                </a>
+              ) : (
+                <span className="min-h-11 inline-flex items-center px-3.5 py-2 rounded-lg bg-secondary text-primary-dark font-medium">
+                  {handoffSummary.payroll_run_board_label || 'Cornerstone Payroll → Client Inbox → Payroll Run Board'}
+                </span>
+              )}
+            </>
+          )}
+        </div>
       </div>
 
       <div className="bg-white rounded-2xl border border-neutral-warm shadow-sm p-4 sm:p-5">
@@ -446,6 +496,43 @@ export default function OperationsPage() {
           </button>
         </div>
       </div>
+
+      {retiredConflictBanner && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+        >
+          <div className="space-y-1">
+            <p className="font-semibold">Payroll checklist retired — board refreshed</p>
+            <p className="text-xs text-amber-900">{retiredConflictBanner.message}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {conflictBoardUrl ? (
+              <a
+                href={conflictBoardUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-11 inline-flex items-center px-3.5 py-2 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary-dark"
+              >
+                Open Payroll Run Board{' '}
+                <span aria-hidden="true">↗</span>
+                <span className="sr-only"> (opens in new tab)</span>
+              </a>
+            ) : (
+              <span className="min-h-11 inline-flex items-center px-3.5 py-2 rounded-lg bg-white border border-amber-300 text-xs font-medium text-amber-950">
+                {retiredConflictBanner.boardLabel}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setRetiredConflictBanner(null)}
+              className="min-h-11 inline-flex items-center px-3 py-2 rounded-lg border border-amber-300 text-xs font-medium text-amber-950 hover:bg-amber-100"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="bg-red-50 text-red-700 border border-red-200 rounded-xl p-3 text-sm">
@@ -486,7 +573,7 @@ export default function OperationsPage() {
                         <button
                           type="button"
                           onClick={() => setRetiringClient({ id: row.client_id, name: row.client_name })}
-                          className="text-xs font-medium text-primary hover:text-primary-dark underline"
+                          className="min-h-11 inline-flex items-center text-xs font-medium text-primary hover:text-primary-dark underline"
                         >
                           Retire to Payroll
                         </button>
@@ -546,7 +633,7 @@ export default function OperationsPage() {
 
           <div className="space-y-3">
             {retiredClients.map(entry => {
-              const boardUrl = entry.retirement.payroll_run_board_url
+              const boardUrl = getSafeExternalUrl(entry.retirement.payroll_run_board_url)
               return (
                 <div
                   key={entry.client_id}
@@ -557,7 +644,7 @@ export default function OperationsPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <Link
                           to={`/admin/clients/${entry.client_id}`}
-                          className="text-base font-semibold text-primary-dark hover:underline"
+                          className="min-h-11 inline-flex items-center text-base font-semibold text-primary-dark hover:underline"
                         >
                           {entry.client_name}
                         </Link>
@@ -581,18 +668,20 @@ export default function OperationsPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {isSafeExternalUrl(boardUrl) ? (
+                      {boardUrl ? (
                         <a
                           href={boardUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="min-h-10 inline-flex items-center px-3.5 py-2 rounded-xl bg-primary text-white text-xs font-medium hover:bg-primary-dark"
+                          className="min-h-11 inline-flex items-center px-3.5 py-2 rounded-xl bg-primary text-white text-xs font-medium hover:bg-primary-dark"
                         >
-                          Open Payroll Run Board ↗
+                          Open Payroll Run Board{' '}
+                          <span aria-hidden="true">↗</span>
+                          <span className="sr-only"> (opens in new tab)</span>
                         </a>
                       ) : (
-                        <span className="inline-flex items-center px-3 py-1.5 rounded-xl bg-secondary text-primary-dark text-xs font-medium">
-                          Track in Payroll Run Board (C-03)
+                        <span className="min-h-11 inline-flex items-center px-3.5 py-2 rounded-xl bg-secondary text-primary-dark text-xs font-medium">
+                          {entry.retirement.payroll_run_board_label || 'Track in Payroll Run Board (C-03)'}
                         </span>
                       )}
                     </div>
@@ -611,7 +700,7 @@ export default function OperationsPage() {
                             key={period.checklist_period_id}
                             type="button"
                             onClick={() => { void openRetiredHistoricalPeriod(entry, period) }}
-                            className="min-h-10 px-3 py-1.5 rounded-lg border border-neutral-warm bg-secondary/40 hover:bg-secondary text-left text-xs"
+                            className="min-h-11 px-3 py-2 rounded-lg border border-neutral-warm bg-secondary/40 hover:bg-secondary text-left text-xs"
                           >
                             <span className="font-semibold text-primary-dark">{period.label}</span>
                             <span className="ml-2 text-text-muted">
@@ -639,8 +728,35 @@ export default function OperationsPage() {
                   Period: {formatDate(selectedCell.periodStart)} - {formatDate(selectedCell.periodEnd)}
                 </p>
               </div>
-              <button type="button" onClick={closeDrawer} className="text-sm text-primary hover:text-primary-dark">Close</button>
+              <button
+                type="button"
+                onClick={closeDrawer}
+                className="min-h-11 min-w-11 inline-flex items-center justify-center px-3 py-2 rounded-lg text-sm font-medium text-primary hover:text-primary-dark"
+              >
+                Close
+              </button>
             </div>
+
+            {retiredConflictBanner && (
+              <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-sm text-amber-950 space-y-2">
+                <p className="font-semibold">This client&apos;s payroll checklist was retired</p>
+                <p className="text-xs text-amber-900">{retiredConflictBanner.message}</p>
+                {conflictBoardUrl ? (
+                  <a
+                    href={conflictBoardUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-11 inline-flex items-center px-3.5 py-2 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary-dark"
+                  >
+                    Open Payroll Run Board{' '}
+                    <span aria-hidden="true">↗</span>
+                    <span className="sr-only"> (opens in new tab)</span>
+                  </a>
+                ) : (
+                  <p className="text-xs font-medium text-amber-950">{retiredConflictBanner.boardLabel}</p>
+                )}
+              </div>
+            )}
 
             {drawerError && (
               <div className="bg-red-50 text-red-700 border border-red-200 rounded-lg p-3 text-sm">
@@ -669,14 +785,16 @@ export default function OperationsPage() {
                         Checklist changes are disabled in Tax.
                       </p>
                     )}
-                    {isSafeExternalUrl(drawerRetirement?.payroll_run_board_url) ? (
+                    {drawerBoardUrl ? (
                       <a
-                        href={drawerRetirement.payroll_run_board_url}
+                        href={drawerBoardUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary-dark"
+                        className="min-h-11 inline-flex items-center px-3.5 py-2 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary-dark"
                       >
-                        Open Payroll Run Board ↗
+                        Open Payroll Run Board{' '}
+                        <span aria-hidden="true">↗</span>
+                        <span className="sr-only"> (opens in new tab)</span>
                       </a>
                     ) : (
                       <p className="text-xs font-medium text-primary-dark">
@@ -729,18 +847,23 @@ export default function OperationsPage() {
                           {item.note && (
                             <p className="text-xs text-primary-dark whitespace-pre-wrap">Note: {item.note}</p>
                           )}
-                          {isSafeExternalUrl(item.proof_url) && (
-                            <p className="text-xs">
-                              <a
-                                href={item.proof_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-primary underline"
-                              >
-                                Preserved proof link ↗
-                              </a>
-                            </p>
-                          )}
+                          {(() => {
+                            const proofUrl = getSafeExternalUrl(item.proof_url)
+                            return proofUrl ? (
+                              <p className="text-xs">
+                                <a
+                                  href={proofUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="min-h-11 inline-flex items-center text-primary underline"
+                                >
+                                  Preserved proof link{' '}
+                                  <span aria-hidden="true">↗</span>
+                                  <span className="sr-only"> (opens in new tab)</span>
+                                </a>
+                              </p>
+                            ) : null
+                          })()}
                           {disp && (
                             <div className="mt-1.5 rounded-lg bg-white border border-neutral-warm p-2 text-xs text-text-muted space-y-0.5">
                               <p className="font-medium text-primary-dark">
@@ -776,7 +899,7 @@ export default function OperationsPage() {
                         <button
                           type="button"
                           onClick={() => toggleItemDetails(item.id)}
-                          className="text-sm text-primary hover:text-primary-dark underline"
+                          className="min-h-11 inline-flex items-center text-sm text-primary hover:text-primary-dark underline"
                         >
                           {detailsExpanded ? 'Hide note/proof' : 'Add note/proof'}
                         </button>
@@ -787,14 +910,14 @@ export default function OperationsPage() {
                               value={draft.note}
                               onChange={(e) => handleItemDraftChange(item.id, { note: e.target.value })}
                               placeholder="Note"
-                              className="w-full px-3 py-2 border border-neutral-warm rounded-lg text-sm"
+                              className="w-full min-h-11 px-3 py-2 border border-neutral-warm rounded-lg text-sm"
                             />
                             <input
                               type="url"
                               value={draft.proof_url}
                               onChange={(e) => handleItemDraftChange(item.id, { proof_url: e.target.value })}
                               placeholder="Proof URL (optional)"
-                              className="w-full px-3 py-2 border border-neutral-warm rounded-lg text-sm"
+                              className="w-full min-h-11 px-3 py-2 border border-neutral-warm rounded-lg text-sm"
                             />
                             <button
                               type="button"
@@ -844,7 +967,7 @@ export default function OperationsPage() {
                 )}
                 <Link
                   to={`/admin/clients/${selectedCell.clientId}`}
-                  className="text-sm text-primary hover:text-primary-dark underline"
+                  className="min-h-11 inline-flex items-center text-sm text-primary hover:text-primary-dark underline"
                 >
                   Open client details
                 </Link>
