@@ -947,6 +947,107 @@ RSpec.describe "Shared Payroll staff entrance & issuer dispatch", type: :request
       expect(JSON.parse(response.body)["code"]).to eq("tax_grant_revoked")
       expect(repromoted.reload.payroll_clerk_id).to be_nil
     end
+
+    it "fails closed with 403 tax_grant_revoked when an unlinked user without recorded grant_id attempts to rebind with a grant_id for the same payroll_user_id" do
+      repromoted = create(
+        :user,
+        :employee,
+        clerk_id: User.generate_payroll_only_clerk_id,
+        email: "unlinked.sameuser@example.com",
+        unlinked_payroll_grant_ids: [],
+        last_unlinked_payroll_user_id: 877
+      )
+      token = jwt_with_issuer(payroll_issuer, sub: "user_payroll_sameuser")
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: token, origin: allowed_origin)
+        .and_return(
+          PayrollStaffAuthClient::Result.new(
+            authorized: true,
+            status: :ok,
+            issuer: payroll_issuer,
+            clerk_id: "user_payroll_sameuser",
+            payroll_user_id: 877,
+            grant_id: 9877,
+            tax_role: "employee",
+            tax_user_id: repromoted.id,
+            mfa_verified: true
+          )
+        )
+
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("tax_grant_revoked")
+      expect(repromoted.reload.payroll_clerk_id).to be_nil
+    end
+
+    it "allows staff -> staff Payroll unlink via PATCH /api/v1/admin/users/:id and lets a new Payroll grant rebind cleanly" do
+      admin = create(:user, :admin, clerk_id: "user_tax_admin_rebind")
+      staff = create(
+        :user,
+        :employee,
+        clerk_id: User.generate_payroll_only_clerk_id,
+        email: "rebind.req@example.com",
+        payroll_clerk_id: "user_payroll_old_sub",
+        payroll_issuer: payroll_issuer,
+        payroll_user_id: 888,
+        payroll_grant_id: 8801,
+        shared_staff_login_migrated_at: 1.day.ago
+      )
+      admin_token = jwt_with_issuer(tax_issuer, sub: admin.clerk_id)
+      allow(ClerkAuth).to receive(:verify).with(admin_token).and_return({ "sub" => admin.clerk_id, "email" => admin.email })
+
+      patch "/api/v1/admin/users/#{staff.id}",
+            params: { unlink_payroll_identity: true, confirm_payroll_grant_revoked: true },
+            headers: { "Authorization" => "Bearer #{admin_token}" },
+            as: :json
+      expect(response).to have_http_status(:ok)
+      body = JSON.parse(response.body)
+      expect(body.dig("user", "awaiting_payroll_link")).to eq(true)
+      expect(staff.reload.unlinked_payroll_grant_ids).to eq([ 8801 ])
+
+      # Old tombstoned grant_id 8801 stays blocked
+      old_token = jwt_with_issuer(payroll_issuer, sub: "user_payroll_old_sub")
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: old_token, origin: allowed_origin)
+        .and_return(
+          PayrollStaffAuthClient::Result.new(
+            authorized: true,
+            status: :ok,
+            issuer: payroll_issuer,
+            clerk_id: "user_payroll_old_sub",
+            payroll_user_id: 888,
+            grant_id: 8801,
+            tax_role: "employee",
+            tax_user_id: staff.id,
+            mfa_verified: true
+          )
+        )
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{old_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:forbidden)
+      expect(JSON.parse(response.body)["code"]).to eq("tax_grant_revoked")
+
+      # Fresh Payroll grant_id 8802 rebinds cleanly
+      new_token = jwt_with_issuer(payroll_issuer, sub: "user_payroll_new_sub")
+      allow(PayrollStaffAuthClient).to receive(:verify)
+        .with(token: new_token, origin: allowed_origin)
+        .and_return(
+          PayrollStaffAuthClient::Result.new(
+            authorized: true,
+            status: :ok,
+            issuer: payroll_issuer,
+            clerk_id: "user_payroll_new_sub",
+            payroll_user_id: 889,
+            grant_id: 8802,
+            tax_role: "employee",
+            tax_user_id: staff.id,
+            mfa_verified: true
+          )
+        )
+      post "/api/v1/auth/me", headers: { "Authorization" => "Bearer #{new_token}", "Origin" => allowed_origin }
+      expect(response).to have_http_status(:ok)
+      expect(staff.reload.payroll_grant_id).to eq(8802)
+      expect(staff.payroll_clerk_id).to eq("user_payroll_new_sub")
+    end
   end
 
   describe "Legacy Tax issuer branch: migrated staff fence & strict email binding" do

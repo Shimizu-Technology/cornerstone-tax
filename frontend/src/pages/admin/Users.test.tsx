@@ -228,6 +228,7 @@ describe('Users', () => {
       fireEvent.click(screen.getByRole('tab', { name: /Clients \(1\)/i }))
       expect((await screen.findAllByText('Fresh Client')).length).toBeGreaterThan(0)
       expect(screen.getAllByText('Invite pending').length).toBeGreaterThan(0)
+      expect(screen.queryByText(/Tax User ID #9/i)).not.toBeInTheDocument()
       expect(screen.getAllByRole('button', { name: 'Resend invite' }).length).toBeGreaterThan(0)
     } finally {
       vi.unstubAllEnvs()
@@ -268,6 +269,8 @@ describe('Users', () => {
       render(<Users />)
 
       await screen.findAllByText('Dafne Owner')
+      expect(screen.getAllByText('Tax User ID #1').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('Tax User ID #3').length).toBeGreaterThan(0)
       expect(screen.getAllByText('Payroll MFA linked').length).toBeGreaterThan(0)
 
       fireEvent.click(screen.getByRole('button', { name: /Invite team member/i }))
@@ -287,7 +290,7 @@ describe('Users', () => {
 
       expect(await screen.findByRole('status')).toHaveTextContent(/Tax User ID #42/i)
       expect(screen.getAllByText('Awaiting Payroll link').length).toBeGreaterThan(0)
-      expect(screen.getAllByText('Tax ID #42 · Link in Payroll').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('Tax User ID #42 · Link in Payroll').length).toBeGreaterThan(0)
 
       const roleSelect = screen.getByRole('combobox', { name: 'Role for Kami Employee' })
       fireEvent.change(roleSelect, { target: { value: 'admin' } })

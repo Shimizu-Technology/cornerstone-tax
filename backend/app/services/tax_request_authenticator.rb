@@ -253,7 +253,7 @@ class TaxRequestAuthenticator
     def sync_verified_payroll_grant_id(user, verification)
       return user if verification.grant_id.blank? || user.payroll_grant_id == verification.grant_id
 
-      user.with_lock(User::ROW_MUTEX) do
+      user.with_lock("FOR UPDATE") do
         if user.terminated?
           return failure(:forbidden, "account_terminated", "This account has been terminated. Contact an administrator if you believe this is a mistake.")
         end
@@ -288,7 +288,7 @@ class TaxRequestAuthenticator
 
       candidate = nil
       User.transaction do
-        candidate = User.lock(User::ROW_MUTEX).find_by(id: verification.tax_user_id)
+        candidate = User.lock("FOR UPDATE").find_by(id: verification.tax_user_id)
 
         if candidate.nil?
           return failure(:forbidden, "tax_staff_link_missing", "Your Payroll account is not linked to a Cornerstone Tax staff account.")
@@ -307,6 +307,12 @@ class TaxRequestAuthenticator
         end
 
         if candidate.payroll_grant_unlinked?(verification.grant_id)
+          return failure(:forbidden, "tax_grant_revoked", PayrollStaffAuthClient::DENIAL_MESSAGES.fetch("tax_grant_revoked"))
+        end
+
+        if candidate.last_unlinked_payroll_user_id.present? &&
+           candidate.last_unlinked_payroll_user_id.to_i == verification.payroll_user_id.to_i &&
+           candidate.unlinked_payroll_grant_ids.empty?
           return failure(:forbidden, "tax_grant_revoked", PayrollStaffAuthClient::DENIAL_MESSAGES.fetch("tax_grant_revoked"))
         end
 

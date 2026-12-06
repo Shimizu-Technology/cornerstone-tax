@@ -9,23 +9,41 @@ type Tab = 'team' | 'clients'
 type TeamView = 'active' | 'terminated'
 
 function UserStatusBadge({ user, showSharedIdentity }: { user: AdminUser; showSharedIdentity: boolean }) {
+  const isStaff = user.role !== 'client'
   if (user.employment_status === 'terminated') {
-    return <span className="inline-flex rounded-full border border-stone-300 bg-stone-100 px-2.5 py-1 text-xs font-semibold text-stone-700">Terminated</span>
+    return (
+      <div className="inline-flex flex-col items-start gap-1">
+        <span className="inline-flex rounded-full border border-stone-300 bg-stone-100 px-2.5 py-1 text-xs font-semibold text-stone-700">Terminated</span>
+        {isStaff && (
+          <span className="text-xs text-gray-500">Tax User ID #{user.id}</span>
+        )}
+      </div>
+    )
   }
   if (user.is_pending && user.awaiting_payroll_link) {
     return (
       <div className="inline-flex flex-col items-start gap-1">
         <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">Awaiting Payroll link</span>
-        <span className="text-xs text-gray-500">Tax ID #{user.id} · Link in Payroll</span>
+        <span className="text-xs text-gray-500">Tax User ID #{user.id} · Link in Payroll</span>
       </div>
     )
   }
   if (user.is_pending) {
-    return <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">Invite pending</span>
+    return (
+      <div className="inline-flex flex-col items-start gap-1">
+        <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">Invite pending</span>
+        {isStaff && (
+          <span className="text-xs text-gray-500">Tax User ID #{user.id}</span>
+        )}
+      </div>
+    )
   }
   return (
     <div className="inline-flex flex-col items-start gap-1">
       <span className="inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800">Active</span>
+      {isStaff && (
+        <span className="text-xs text-gray-500">Tax User ID #{user.id}</span>
+      )}
       {showSharedIdentity && user.payroll_identity_linked && (
         <span className="text-xs text-gray-500">Payroll MFA linked</span>
       )}

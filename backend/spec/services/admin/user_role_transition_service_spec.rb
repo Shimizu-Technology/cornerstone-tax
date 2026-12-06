@@ -99,6 +99,105 @@ RSpec.describe Admin::UserRoleTransitionService do
     end
   end
 
+  it "supports staff -> staff Payroll unlink with revocation confirmation, tombstoning, clerk_id rotation for payroll_only staff, and scalar audit logs" do
+    original_clerk_id = User.generate_payroll_only_clerk_id
+    payroll_only_staff = create(
+      :user,
+      :employee,
+      clerk_id: original_clerk_id,
+      email: "rebind.staff@example.com",
+      payroll_clerk_id: "user_payroll_rebind_svc",
+      payroll_issuer: payroll_issuer,
+      payroll_user_id: 961,
+      payroll_grant_id: 7601,
+      shared_staff_login_migrated_at: 1.day.ago
+    )
+
+    missing_confirm = described_class.call(
+      user: payroll_only_staff,
+      actor: admin,
+      unlink_payroll_identity: true
+    )
+    expect(missing_confirm).not_to be_success
+    expect(missing_confirm.error_code).to eq("payroll_grant_revocation_confirmation_required")
+    expect(payroll_only_staff.reload.payroll_grant_id).to eq(7601)
+
+    result = described_class.call(
+      user: payroll_only_staff,
+      actor: admin,
+      unlink_payroll_identity: true,
+      confirm_payroll_grant_revoked: true
+    )
+    expect(result).to be_success
+
+    payroll_only_staff.reload
+    expect(payroll_only_staff.role).to eq("employee")
+    expect(payroll_only_staff.payroll_clerk_id).to be_nil
+    expect(payroll_only_staff.payroll_issuer).to be_nil
+    expect(payroll_only_staff.payroll_user_id).to be_nil
+    expect(payroll_only_staff.payroll_grant_id).to be_nil
+    expect(payroll_only_staff.shared_staff_login_migrated_at).to be_nil
+    expect(payroll_only_staff.unlinked_payroll_grant_ids).to eq([ 7601 ])
+    expect(payroll_only_staff.last_unlinked_payroll_user_id).to eq(961)
+    expect(payroll_only_staff.clerk_id).to start_with(User::PAYROLL_ONLY_CLERK_ID_PREFIX)
+    expect(payroll_only_staff.clerk_id).not_to eq(original_clerk_id)
+    expect(payroll_only_staff.awaiting_payroll_link?).to eq(true)
+
+    unlink_log = AuditLog.where(auditable: payroll_only_staff, action: "updated").last
+    expect(unlink_log.metadata).to eq("Unlinked Payroll shared staff identity")
+    expect(unlink_log.changes_made["payroll_clerk_id"]).to eq("from" => "user_payroll_rebind_svc", "to" => nil)
+    expect(unlink_log.changes_made["payroll_grant_id"]).to eq("from" => 7601, "to" => nil)
+    expect(unlink_log.changes_made["payroll_user_id"]).to eq("from" => 961, "to" => nil)
+    unlink_log.changes_made.each_value do |change|
+      expect(change["from"]).not_to be_a(Hash)
+      expect(change["to"]).not_to be_a(Hash)
+    end
+  end
+
+  it "keeps legacy clerk_id when unlinking a migrated legacy staff account on staff -> staff update and blocks self-unlink" do
+    migrated_staff = create(
+      :user,
+      :employee,
+      clerk_id: "user_tax_legacy_keep",
+      email: "legacy.keep@example.com",
+      payroll_clerk_id: "user_payroll_legacy_keep",
+      payroll_issuer: payroll_issuer,
+      payroll_user_id: 962,
+      payroll_grant_id: 7602,
+      shared_staff_login_migrated_at: 1.day.ago
+    )
+
+    result = described_class.call(
+      user: migrated_staff,
+      actor: admin,
+      requested_role: "admin",
+      unlink_payroll_identity: true,
+      confirm_payroll_grant_revoked: true
+    )
+    expect(result).to be_success
+
+    migrated_staff.reload
+    expect(migrated_staff.role).to eq("admin")
+    expect(migrated_staff.clerk_id).to eq("user_tax_legacy_keep")
+    expect(migrated_staff.payroll_clerk_id).to be_nil
+    expect(migrated_staff.unlinked_payroll_grant_ids).to eq([ 7602 ])
+    expect(migrated_staff.last_unlinked_payroll_user_id).to eq(962)
+
+    role_log = AuditLog.where(auditable: migrated_staff, action: "updated").last
+    expect(role_log.changes_made["role"]).to eq("from" => "employee", "to" => "admin")
+    expect(role_log.changes_made["payroll_grant_id"]).to eq("from" => 7602, "to" => nil)
+    expect(role_log.changes_made["identity_mode"]).to eq("from" => "payroll_migrated", "to" => "legacy")
+
+    self_unlink = described_class.call(
+      user: admin,
+      actor: admin,
+      unlink_payroll_identity: true,
+      confirm_payroll_grant_revoked: true
+    )
+    expect(self_unlink).not_to be_success
+    expect(self_unlink.error).to eq("You cannot unlink your own Payroll identity")
+  end
+
   it "rolls back the user mutation atomically if AuditLog writing fails" do
     employee = create(:user, :employee)
     allow(AuditLog).to receive(:log).and_raise("audit failure")

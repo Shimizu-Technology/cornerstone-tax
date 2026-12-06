@@ -55,6 +55,14 @@ module Admin
 
           unlinked_snapshot = role_outcome[:unlinked_snapshot]
           transitioned_to_shared_staff = role_outcome[:transitioned_to_shared_staff]
+        elsif @unlink_payroll_identity
+          unlink_outcome = build_staff_payroll_unlink(permitted)
+          if unlink_outcome.is_a?(Result)
+            failure_result = unlink_outcome
+            next false
+          end
+
+          unlinked_snapshot = unlink_outcome[:unlinked_snapshot]
         end
 
         target_role = permitted[:role] || @user.role
@@ -98,6 +106,10 @@ module Admin
         return fail_result("You cannot change your own role")
       end
 
+      if @user.id == @actor.id && @unlink_payroll_identity
+        return fail_result("You cannot unlink your own Payroll identity")
+      end
+
       if @flexible_hours_present && @flexible_hours.nil?
         return fail_result("Flexible hours must be true or false")
       end
@@ -116,6 +128,13 @@ module Admin
         build_client_to_staff_transition(permitted)
       else
         permitted[:role] = @requested_role
+        if @unlink_payroll_identity
+          unlink_outcome = build_staff_payroll_unlink(permitted)
+          return unlink_outcome if unlink_outcome.is_a?(Result)
+
+          return { unlinked_snapshot: unlink_outcome[:unlinked_snapshot], transitioned_to_shared_staff: false }
+        end
+
         { unlinked_snapshot: nil, transitioned_to_shared_staff: false }
       end
     end
@@ -149,24 +168,61 @@ module Admin
           return fail_result("Cannot unlink Payroll identity without a bound Cornerstone Tax client login")
         end
 
-        unlinked_snapshot = payroll_identity_snapshot(@user)
-        unlinked_grants = Array(@user.unlinked_payroll_grant_ids).map(&:to_i)
-        unlinked_grants << @user.payroll_grant_id.to_i if @user.payroll_grant_id.present?
-        unlinked_grants.uniq!
-
-        permitted[:payroll_clerk_id] = nil
-        permitted[:payroll_issuer] = nil
-        permitted[:payroll_user_id] = nil
-        permitted[:payroll_grant_id] = nil
-        permitted[:shared_staff_login_migrated_at] = nil
-        permitted[:unlinked_payroll_grant_ids] = unlinked_grants
-        permitted[:last_unlinked_payroll_user_id] = @user.payroll_user_id if @user.payroll_user_id.present?
+        unlinked_snapshot = apply_payroll_identity_unlink!(permitted)
       end
 
       permitted[:flexible_hours] = false if @user.flexible_hours?
       permitted[:role] = "client"
 
       { unlinked_snapshot: unlinked_snapshot, transitioned_to_shared_staff: false }
+    end
+
+    def build_staff_payroll_unlink(permitted)
+      if @user.terminated?
+        return fail_result("Cannot unlink Payroll identity for a terminated user")
+      end
+
+      unless @user.staff_role?
+        return fail_result("Only staff accounts can unlink a Payroll shared staff identity")
+      end
+
+      unless @user.has_payroll_shared_identity?
+        return fail_result(
+          "This account does not have a linked Payroll shared staff identity",
+          error_code: "payroll_identity_not_linked"
+        )
+      end
+
+      unless @confirm_payroll_grant_revoked
+        return fail_result(
+          "Confirm that the Payroll Tax staff grant has been revoked in Cornerstone Payroll before unlinking this staff account.",
+          error_code: "payroll_grant_revocation_confirmation_required"
+        )
+      end
+
+      unlinked_snapshot = apply_payroll_identity_unlink!(permitted)
+      if @user.payroll_only_clerk_id?
+        permitted[:clerk_id] = User.generate_payroll_only_clerk_id
+      end
+
+      { unlinked_snapshot: unlinked_snapshot }
+    end
+
+    def apply_payroll_identity_unlink!(permitted)
+      unlinked_snapshot = payroll_identity_snapshot(@user)
+      unlinked_grants = Array(@user.unlinked_payroll_grant_ids).map(&:to_i)
+      unlinked_grants << @user.payroll_grant_id.to_i if @user.payroll_grant_id.present?
+      unlinked_grants.uniq!
+
+      permitted[:payroll_clerk_id] = nil
+      permitted[:payroll_issuer] = nil
+      permitted[:payroll_user_id] = nil
+      permitted[:payroll_grant_id] = nil
+      permitted[:shared_staff_login_migrated_at] = nil
+      permitted[:unlinked_payroll_grant_ids] = unlinked_grants
+      permitted[:last_unlinked_payroll_user_id] = @user.payroll_user_id if @user.payroll_user_id.present?
+
+      unlinked_snapshot
     end
 
     def build_client_to_staff_transition(permitted)
@@ -195,7 +251,7 @@ module Admin
             role_changes[field] = { from: previous_value, to: nil } if previous_value.present?
           end
         end
-        if transitioned_to_shared_staff
+        if transitioned_to_shared_staff || previous_identity_mode != @user.identity_mode
           role_changes["identity_mode"] = { from: previous_identity_mode, to: @user.identity_mode }
         end
 
@@ -210,6 +266,22 @@ module Admin
             unlinked_payroll_identity: unlinked_snapshot.present?,
             transitioned_to_shared_staff: transitioned_to_shared_staff
           )
+        )
+      elsif unlinked_snapshot.present?
+        unlink_changes = {}
+        unlinked_snapshot.each do |field, previous_value|
+          unlink_changes[field] = { from: previous_value, to: nil } if previous_value.present?
+        end
+        if previous_identity_mode != @user.identity_mode
+          unlink_changes["identity_mode"] = { from: previous_identity_mode, to: @user.identity_mode }
+        end
+
+        AuditLog.log(
+          auditable: @user,
+          action: "updated",
+          user: @actor,
+          changes_made: unlink_changes,
+          metadata: "Unlinked Payroll shared staff identity"
         )
       end
 
