@@ -208,12 +208,13 @@ export default function Users() {
       return next
     })
     if (response.error) return setPageError(response.error)
+    const updatedUser = response.data?.user ?? user
     if (
       sharedStaffLoginEnabled &&
-      (user.payroll_identity_linked || user.identity_mode === 'payroll_only' || user.shared_staff_migrated)
+      (updatedUser.payroll_identity_linked || updatedUser.identity_mode === 'payroll_only' || updatedUser.shared_staff_migrated)
     ) {
       setPageNotice(
-        `Updated ${user.full_name || user.email} to ${role} in Cornerstone Tax. Update their Cornerstone Tax staff grant role to ${role} in Cornerstone Payroll so shared sign-in stays authorized.`
+        `Updated ${updatedUser.full_name || updatedUser.email} to ${role} in Cornerstone Tax. Update their Cornerstone Tax staff grant role to ${role} in Cornerstone Payroll so shared sign-in stays authorized.`
       )
     }
     await fetchUsers()

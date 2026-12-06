@@ -45,6 +45,8 @@ module Admin
         unlinked_snapshot = nil
         transitioned_to_shared_staff = false
         previous_identity_mode = @user.identity_mode
+        previous_clerk_id = @user.clerk_id
+        previous_client_id = @user.client_id
 
         if @requested_role.present? && @requested_role != @user.role
           role_outcome = build_role_transition(permitted)
@@ -85,7 +87,9 @@ module Admin
           changes: changes,
           unlinked_snapshot: unlinked_snapshot,
           transitioned_to_shared_staff: transitioned_to_shared_staff,
-          previous_identity_mode: previous_identity_mode
+          previous_identity_mode: previous_identity_mode,
+          previous_clerk_id: previous_clerk_id,
+          previous_client_id: previous_client_id
         )
         true
       end
@@ -226,6 +230,13 @@ module Admin
     end
 
     def build_client_to_staff_transition(permitted)
+      if @transition_to_shared_staff && !TaxRequestAuthenticator.shared_staff_login_enabled?
+        return fail_result(
+          "Cannot transition a client account to shared Payroll staff access while shared Payroll staff sign-in is disabled",
+          error_code: "shared_staff_login_disabled"
+        )
+      end
+
       if TaxRequestAuthenticator.shared_staff_login_enabled? && !@transition_to_shared_staff
         return fail_result("Cannot change a client account to staff while shared Payroll staff sign-in is enabled without transitioning to shared Payroll staff access and issuing a Payroll Tax staff grant.")
       end
@@ -241,7 +252,14 @@ module Admin
       { unlinked_snapshot: nil, transitioned_to_shared_staff: transitioned_to_shared_staff }
     end
 
-    def write_audit_logs(changes:, unlinked_snapshot:, transitioned_to_shared_staff:, previous_identity_mode:)
+    def write_audit_logs(
+      changes:,
+      unlinked_snapshot:,
+      transitioned_to_shared_staff:,
+      previous_identity_mode:,
+      previous_clerk_id:,
+      previous_client_id:
+    )
       if changes.key?("role")
         role_changes = {
           "role" => { from: changes["role"][0], to: changes["role"][1] }
@@ -250,6 +268,10 @@ module Admin
           unlinked_snapshot.each do |field, previous_value|
             role_changes[field] = { from: previous_value, to: nil } if previous_value.present?
           end
+        end
+        if transitioned_to_shared_staff
+          role_changes["clerk_id"] = { from: previous_clerk_id, to: @user.clerk_id } if previous_clerk_id != @user.clerk_id
+          role_changes["client_id"] = { from: previous_client_id, to: @user.client_id } if previous_client_id != @user.client_id
         end
         if transitioned_to_shared_staff || previous_identity_mode != @user.identity_mode
           role_changes["identity_mode"] = { from: previous_identity_mode, to: @user.identity_mode }

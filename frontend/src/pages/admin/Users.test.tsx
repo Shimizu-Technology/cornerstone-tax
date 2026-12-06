@@ -317,4 +317,37 @@ describe('Users', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Cannot change a Payroll-linked staff account to client')
   })
+
+  it('shows the Payroll grant-alignment notice when the update response reports newly linked Payroll identity', async () => {
+    vi.stubEnv('VITE_STAFF_SHARED_LOGIN_ENABLED', 'true')
+    const unlinkedEmployee = {
+      ...activeEmployee,
+      identity_mode: 'legacy' as const,
+      payroll_identity_linked: false,
+      shared_staff_migrated: false,
+    }
+    const nowLinkedEmployee = {
+      ...unlinkedEmployee,
+      role: 'admin' as const,
+      identity_mode: 'payroll_migrated' as const,
+      payroll_identity_linked: true,
+      shared_staff_migrated: true,
+    }
+    apiMocks.getAdminUsers
+      .mockResolvedValueOnce({ data: { users: [activeUser, unlinkedEmployee] } })
+      .mockResolvedValueOnce({ data: { users: [activeUser, nowLinkedEmployee] } })
+    apiMocks.updateUserRole.mockResolvedValueOnce({ data: { user: nowLinkedEmployee } })
+
+    try {
+      render(<Users />)
+
+      const roleSelect = await screen.findByRole('combobox', { name: 'Role for Kami Employee' })
+      await waitFor(() => expect(roleSelect).toBeEnabled())
+      fireEvent.change(roleSelect, { target: { value: 'admin' } })
+
+      expect(await screen.findByRole('status')).toHaveTextContent(/Cornerstone Tax staff grant role to admin in Cornerstone Payroll/i)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
 })

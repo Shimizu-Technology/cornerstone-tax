@@ -274,6 +274,16 @@ class TaxRequestAuthenticator
           return failure(:forbidden, "tax_grant_revoked", PayrollStaffAuthClient::DENIAL_MESSAGES.fetch("tax_grant_revoked"))
         end
 
+        identity_matches =
+          user.payroll_clerk_id == verification.clerk_id &&
+          user.payroll_issuer == verification.issuer &&
+          (user.payroll_user_id.nil? ||
+            user.payroll_user_id.to_i == verification.payroll_user_id.to_i)
+
+        unless identity_matches
+          return failure(:forbidden, "tax_staff_link_mismatch", "Payroll staff identity does not match the linked Cornerstone Tax account.")
+        end
+
         user.update!(payroll_grant_id: verification.grant_id) if user.payroll_grant_id != verification.grant_id
         user
       end

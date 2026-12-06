@@ -124,6 +124,27 @@ RSpec.describe "Shared Payroll staff entrance & issuer dispatch", type: :request
       expect(response).to have_http_status(:ok)
       expect(pending_staff.reload.clerk_id).to eq("user_tax_bound_off")
     end
+
+    it "blocks resend_invite for payroll_only staff while flag is OFF without setting cooldown, while keeping legacy client resends working" do
+      admin = create(:user, :admin, clerk_id: "user_tax_admin_resend_off")
+      admin_token = jwt_with_issuer(tax_issuer, sub: admin.clerk_id)
+      allow(ClerkAuth).to receive(:verify).with(admin_token).and_return({ "sub" => admin.clerk_id, "email" => admin.email })
+
+      payroll_only_staff = create(:user, :employee, clerk_id: User.generate_payroll_only_clerk_id, email: "resend.blocked@example.com")
+      pending_client = create(:user, role: "client", clerk_id: User.generate_pending_clerk_id, email: "resend.client@example.com")
+
+      allow(Rails.cache).to receive(:write).and_call_original
+      allow(EmailService).to receive(:send_invitation_email).and_return(true)
+
+      post "/api/v1/admin/users/#{payroll_only_staff.id}/resend_invite", headers: { "Authorization" => "Bearer #{admin_token}" }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(JSON.parse(response.body)["code"]).to eq("shared_staff_login_disabled")
+      expect(Rails.cache).not_to have_received(:write).with("resend_invite_cooldown:#{payroll_only_staff.id}", anything, anything)
+
+      post "/api/v1/admin/users/#{pending_client.id}/resend_invite", headers: { "Authorization" => "Bearer #{admin_token}" }
+      expect(response).to have_http_status(:ok)
+      expect(EmailService).to have_received(:send_invitation_email).with(user: pending_client, invited_by: admin)
+    end
   end
 
   describe "issuer configuration guards when enabled" do

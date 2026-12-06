@@ -282,6 +282,13 @@ module Api
             return render json: { error: "This user has already activated their account" }, status: :unprocessable_entity
           end
 
+          if @user.payroll_only_clerk_id? && !TaxRequestAuthenticator.shared_staff_login_enabled?
+            return render json: {
+              error: "Shared Payroll staff invitations cannot be resent while shared Payroll staff sign-in is disabled",
+              code: "shared_staff_login_disabled"
+            }, status: :unprocessable_entity
+          end
+
           cache_key = "resend_invite_cooldown:#{@user.id}"
           unless Rails.cache.write(cache_key, true, expires_in: 1.minute, unless_exist: true)
             return render json: { error: "Invitation was already sent recently. Please wait a minute before resending." }, status: :too_many_requests

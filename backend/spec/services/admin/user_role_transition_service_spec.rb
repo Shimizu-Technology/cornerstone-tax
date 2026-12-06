@@ -198,6 +198,55 @@ RSpec.describe Admin::UserRoleTransitionService do
     expect(self_unlink.error).to eq("You cannot unlink your own Payroll identity")
   end
 
+  it "rejects explicit transition_to_shared_staff when shared login is off, preserves legacy promotion, and audits replaced clerk_id and client_id when enabled" do
+    client_one = Client.create!(first_name: "Flag", last_name: "Off", email: "flag.off.promo@example.com", phone: "671-555-0142")
+    client_user = create(:user, role: "client", client: client_one, clerk_id: "user_tax_client_flag_off", email: "flag.off.promo@example.com")
+
+    ENV["PAYROLL_SHARED_STAFF_LOGIN_ENABLED"] = "false"
+    blocked = described_class.call(
+      user: client_user,
+      actor: admin,
+      requested_role: "employee",
+      transition_to_shared_staff: true
+    )
+    expect(blocked).not_to be_success
+    expect(blocked.error_code).to eq("shared_staff_login_disabled")
+    expect(client_user.reload.role).to eq("client")
+    expect(client_user.clerk_id).to eq("user_tax_client_flag_off")
+    expect(client_user.client_id).to eq(client_one.id)
+
+    legacy_promo = described_class.call(
+      user: client_user,
+      actor: admin,
+      requested_role: "employee"
+    )
+    expect(legacy_promo).to be_success
+    expect(client_user.reload.role).to eq("employee")
+    expect(client_user.clerk_id).to eq("user_tax_client_flag_off")
+
+    ENV["PAYROLL_SHARED_STAFF_LOGIN_ENABLED"] = "true"
+    client_two = Client.create!(first_name: "Flag", last_name: "On", email: "flag.on.promo@example.com", phone: "671-555-0143")
+    promoted_client = create(:user, role: "client", client: client_two, clerk_id: "user_tax_client_flag_on", email: "flag.on.promo@example.com")
+
+    shared_promo = described_class.call(
+      user: promoted_client,
+      actor: admin,
+      requested_role: "employee",
+      transition_to_shared_staff: true
+    )
+    expect(shared_promo).to be_success
+    promoted_client.reload
+    expect(promoted_client.role).to eq("employee")
+    expect(promoted_client.client_id).to be_nil
+    expect(promoted_client.clerk_id).to start_with(User::PAYROLL_ONLY_CLERK_ID_PREFIX)
+
+    promo_log = AuditLog.where(auditable: promoted_client, action: "updated").last
+    expect(promo_log.changes_made["role"]).to eq("from" => "client", "to" => "employee")
+    expect(promo_log.changes_made["clerk_id"]).to eq("from" => "user_tax_client_flag_on", "to" => promoted_client.clerk_id)
+    expect(promo_log.changes_made["client_id"]).to eq("from" => client_two.id, "to" => nil)
+    expect(promo_log.changes_made["identity_mode"]).to eq("from" => "legacy", "to" => "payroll_only")
+  end
+
   it "rolls back the user mutation atomically if AuditLog writing fails" do
     employee = create(:user, :employee)
     allow(AuditLog).to receive(:log).and_raise("audit failure")

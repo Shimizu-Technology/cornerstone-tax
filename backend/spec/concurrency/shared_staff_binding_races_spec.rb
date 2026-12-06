@@ -104,20 +104,23 @@ RSpec.describe "Shared staff binding and re-invitation races", type: :request do
     )
 
     arrived = 0
+    both_arrived = false
     mutex = Mutex.new
     cv = ConditionVariable.new
 
-    allow(PayrollStaffAuthClient).to receive(:verify) do
-      # Synchronize both threads right before resolve_payroll_user so both miss find_by and race into bind_first_time_payroll_staff
+    allow(PayrollStaffAuthClient).to receive(:verify).and_return(verification)
+    allow(TaxRequestAuthenticator).to receive(:bind_first_time_payroll_staff).and_wrap_original do |original, *args|
+      # Synchronize both threads AFTER initial User.find_by misses so both race inside bind_first_time_payroll_staff.
       mutex.synchronize do
         arrived += 1
         if arrived >= 2
+          both_arrived = true
           cv.broadcast
         else
           cv.wait(mutex, 5)
         end
       end
-      verification
+      original.call(*args)
     end
 
     threads = Array.new(2) do
@@ -134,6 +137,7 @@ RSpec.describe "Shared staff binding and re-invitation races", type: :request do
     end
 
     results = threads.map { |t| t.join(10)&.value }
+    expect(both_arrived).to be(true)
     expect(results.map(&:first)).to eq([ 200, 200 ])
     expect(results.map { |_, body| body.dig("user", "id") }).to eq([ invited_staff.id, invited_staff.id ])
 
@@ -188,5 +192,95 @@ RSpec.describe "Shared staff binding and re-invitation races", type: :request do
     expect(invited_staff.role).to eq("employee")
     expect(invited_staff.payroll_clerk_id).to eq("user_payroll_race_bound")
     expect(invited_staff.payroll_grant_id).to eq(94_002)
+  end
+
+  it "denies stale grant sync if an admin unlinks and re-promotes the account before the row lock is acquired" do
+    client = Client.create!(
+      first_name: "Race",
+      last_name: "Unlink",
+      email: "race-sync-unlink-#{SecureRandom.hex(4)}@example.test",
+      phone: "671-555-0199"
+    )
+    migrated = User.create!(
+      email: client.email,
+      clerk_id: "user_tax_race_sync_#{SecureRandom.hex(4)}",
+      first_name: "Race",
+      last_name: "Sync",
+      role: "employee",
+      client: client,
+      payroll_clerk_id: "user_payroll_race_sync",
+      payroll_issuer: payroll_issuer,
+      payroll_user_id: 9403,
+      payroll_grant_id: nil,
+      shared_staff_login_migrated_at: 1.hour.ago
+    )
+
+    staff_token = jwt_with_issuer(payroll_issuer, sub: "user_payroll_race_sync")
+    verification = PayrollStaffAuthClient::Result.new(
+      authorized: true,
+      status: :ok,
+      issuer: payroll_issuer,
+      clerk_id: "user_payroll_race_sync",
+      payroll_user_id: 9403,
+      grant_id: 94_003,
+      tax_role: "employee",
+      tax_user_id: migrated.id,
+      mfa_verified: true
+    )
+
+    entered_sync = Queue.new
+    resume_sync = Queue.new
+
+    allow(PayrollStaffAuthClient).to receive(:verify).and_return(verification)
+    allow(TaxRequestAuthenticator).to receive(:sync_verified_payroll_grant_id).and_wrap_original do |original, *args|
+      entered_sync << true
+      resume_sync.pop
+      original.call(*args)
+    end
+
+    request_thread = Thread.new do
+      call_rack(
+        "POST",
+        "/api/v1/auth/me",
+        headers: {
+          "HTTP_AUTHORIZATION" => "Bearer #{staff_token}",
+          "HTTP_ORIGIN" => allowed_origin
+        }
+      )
+    end
+
+    expect(entered_sync.pop).to be(true)
+
+    unlink_result = Admin::UserRoleTransitionService.call(
+      user: migrated.reload,
+      actor: admin,
+      requested_role: "client",
+      unlink_payroll_identity: true,
+      confirm_payroll_grant_revoked: true
+    )
+    expect(unlink_result).to be_success
+
+    promote_result = Admin::UserRoleTransitionService.call(
+      user: migrated.reload,
+      actor: admin,
+      requested_role: "employee",
+      transition_to_shared_staff: true
+    )
+    expect(promote_result).to be_success
+
+    resume_sync << true
+    status, body = request_thread.join(10)&.value
+    expect(status).to eq(403)
+    expect(body["code"]).to eq("tax_staff_link_mismatch")
+
+    migrated.reload
+    expect(migrated.payroll_grant_id).to be_nil
+    expect(migrated.payroll_clerk_id).to be_nil
+    expect(migrated.payroll_issuer).to be_nil
+    expect(migrated.awaiting_payroll_link?).to be(true)
+  ensure
+    AuditLog.where(auditable_type: "User", auditable_id: migrated&.id).delete_all if defined?(migrated) && migrated
+    migrated&.delete
+    client&.delete
   end
 end
