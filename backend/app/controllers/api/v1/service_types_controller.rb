@@ -4,6 +4,7 @@ module Api
   module V1
     class ServiceTypesController < BaseController
       before_action :authenticate_user!
+      before_action :require_staff!
 
       # GET /api/v1/service_types
       # Returns active service types for dropdowns, with their tasks

@@ -52,18 +52,51 @@ export function crossesAuthEntrance({
   return isSharedStaffPath(fromPathname) !== isSharedStaffPath(toPathname)
 }
 
+const STAFF_RETURN_TO_STORAGE_KEY = 'cst_staff_return_to'
+
+function hasControlCharacters(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasTraversalSegment(pathname: string): boolean {
+  return pathname.split('/').some((segment) => {
+    try {
+      const decoded = decodeURIComponent(segment)
+      return decoded === '..' || decoded.includes('/') || decoded.includes('\\')
+    } catch {
+      return true
+    }
+  })
+}
+
 export function resolveSafeStaffReturnUrl(
   raw: string | null | undefined,
   fallback = '/admin',
 ): string {
   const candidate = raw?.trim()
-  if (!candidate || !candidate.startsWith('/') || candidate.startsWith('//') || candidate.includes('\\')) {
+  if (
+    !candidate ||
+    !candidate.startsWith('/') ||
+    candidate.startsWith('//') ||
+    candidate.includes('\\') ||
+    hasControlCharacters(candidate)
+  ) {
     return fallback
   }
 
   try {
     const parsed = new URL(candidate, 'https://cornerstone.local')
     if (parsed.origin !== 'https://cornerstone.local') {
+      return fallback
+    }
+
+    if (hasTraversalSegment(parsed.pathname)) {
       return fallback
     }
 
@@ -77,6 +110,56 @@ export function resolveSafeStaffReturnUrl(
     return `${parsed.pathname}${parsed.search}${parsed.hash}`
   } catch {
     return fallback
+  }
+}
+
+export function appendNonClerkHash(rawReturnParam: string | null, hash: string): string | null {
+  if (rawReturnParam === null) return null
+  if (!hash || rawReturnParam.includes('#') || hash.toLowerCase().startsWith('#__clerk')) {
+    return rawReturnParam
+  }
+  return `${rawReturnParam}${hash}`
+}
+
+export function buildStaffSignInUrl(rawReturnTo?: string | null): string {
+  const safeReturnTo = resolveSafeStaffReturnUrl(rawReturnTo)
+  return safeReturnTo === '/admin'
+    ? '/staff/sign-in'
+    : `/staff/sign-in?return_to=${encodeURIComponent(safeReturnTo)}`
+}
+
+export function saveSafeStaffReturnUrl(rawReturnTo: string | null | undefined): void {
+  if (typeof window === 'undefined') return
+  const safeReturnTo = resolveSafeStaffReturnUrl(rawReturnTo)
+  try {
+    if (safeReturnTo === '/admin') {
+      window.sessionStorage.removeItem(STAFF_RETURN_TO_STORAGE_KEY)
+    } else {
+      window.sessionStorage.setItem(STAFF_RETURN_TO_STORAGE_KEY, safeReturnTo)
+    }
+  } catch {
+    // Storage can be unavailable in private or locked-down browser contexts.
+  }
+}
+
+export function readSafeStaffReturnUrl(fallback = '/admin'): string {
+  if (typeof window === 'undefined') return fallback
+  try {
+    return resolveSafeStaffReturnUrl(
+      window.sessionStorage.getItem(STAFF_RETURN_TO_STORAGE_KEY),
+      fallback,
+    )
+  } catch {
+    return fallback
+  }
+}
+
+export function clearSafeStaffReturnUrl(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.removeItem(STAFF_RETURN_TO_STORAGE_KEY)
+  } catch {
+    // Storage can be unavailable in private or locked-down browser contexts.
   }
 }
 

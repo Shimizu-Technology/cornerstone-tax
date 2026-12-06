@@ -81,12 +81,14 @@ module ClerkAuthenticatable
   end
 
   def render_auth_failure(result)
+    response.headers["Cache-Control"] = "no-store"
     payload = { error: result.error }
     payload[:code] = result.code if result.code.present?
     render json: payload, status: result.status
   end
 
   def render_forbidden(message = "Forbidden", code: nil)
+    response.headers["Cache-Control"] = "no-store"
     payload = { error: message }
     payload[:code] = code if code.present?
     render json: payload, status: :forbidden
