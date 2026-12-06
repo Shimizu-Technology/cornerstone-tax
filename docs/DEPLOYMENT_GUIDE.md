@@ -315,6 +315,15 @@ To prevent redirect loops for fenced staff accounts, always toggle the frontend 
 - **Rollback (disabling):**
   1. Set `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=false` on Render first so legacy Tax staff tokens are accepted again.
   2. Set `VITE_STAFF_SHARED_LOGIN_ENABLED=false` on Netlify and redeploy the frontend.
+- **Rollback Rehearsal Checklist (staging & pre-cutover):**
+  - **Staff bookmarks:**
+    - With `VITE_STAFF_SHARED_LOGIN_ENABLED=true`, verify bookmarked `/admin/*` URLs (including query strings and hashes, e.g. `/admin/time?date=2026-12-06#active`) route unauthenticated or fenced legacy sessions to `/staff/sign-in?return_to=<encoded path>`, reject invalid/external/`/portal/*` `return_to` values back to `/admin`, and return to the exact validated destination after Payroll Clerk + MFA sign-in.
+    - After toggling `VITE_STAFF_SHARED_LOGIN_ENABLED=false`, verify bookmarks to `/staff` and `/staff/sign-in?return_to=/admin/time` redirect cleanly to the validated `/admin/*` destination (or `/admin`) with no redirect loop or dead screen.
+  - **Legacy fence & live Tax clock completion:**
+    - With `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=true`, confirm migrated staff legacy Tax JWTs return `403 legacy_staff_auth_fenced` (`Cache-Control: no-store`) across `/api/v1/auth/me`, `/api/v1/admin/*`, and all practice clock/time-entry/approval endpoints, while signing in via Payroll shared staff lets the worker see and clock out of an open pre-migration Tax `TimeEntry` (and lets an admin review/approve it) under the same `user_id`.
+    - After toggling `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=false`, confirm Payroll-issuer tokens immediately fail closed with `403 shared_staff_login_disabled` (`Cache-Control: no-store`), migrated legacy staff retain their original Tax `clerk_id` and re-enter via verified legacy `ClerkAuth.verify` (invalid tokens `401`, terminated accounts `403`, non-pending email rebinding denied), and can finish open Tax clock sessions and permitted reviews.
+  - **Client continuity:**
+    - Verify active Tax client sessions, existing client `clerk_id` bindings, and freshly invited pending client activations continue working on `/portal/*` uninterrupted across both rollout and rollback, while staying blocked from `/admin/*` and staff APIs.
 - **Rollback & Identity Restoration for `payroll_only_*` Accounts:**
   - Pre-existing migrated staff retain their original Cornerstone Tax `clerk_id` and resume signing in on the legacy Tax Clerk instance automatically once `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=false`.
   - Accounts whose `clerk_id` starts with `payroll_only_` — both **first-time Tax-only staff** invited while shared login was enabled and **promoted `client -> staff` users** whose prior Tax client `clerk_id` was replaced during `transition_to_shared_staff` — have **no** legacy Cornerstone Tax Clerk identity. They will not be able to sign in while shared staff login is disabled unless an administrator restores a legacy Tax identity.

@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  buildStaffSignInUrl,
+  clearSafeStaffReturnUrl,
   crossesAuthEntrance,
   isClerkConfigured,
   isProductionAuthUnavailable,
   isSharedStaffPath,
+  readSafeStaffReturnUrl,
   resolveClerkRuntimeConfig,
   resolveSafeStaffReturnUrl,
+  saveSafeStaffReturnUrl,
 } from './authConfiguration'
 
 describe('authentication deployment configuration', () => {
@@ -66,6 +70,9 @@ describe('authentication deployment configuration', () => {
       expect(resolveSafeStaffReturnUrl('/admin/returns/123?tab=documents#files')).toBe(
         '/admin/returns/123?tab=documents#files',
       )
+      expect(resolveSafeStaffReturnUrl('/admin/time?date=2026-12-06#active')).toBe(
+        '/admin/time?date=2026-12-06#active',
+      )
       expect(resolveSafeStaffReturnUrl('/ADMIN/clients?search=doe')).toBe('/ADMIN/clients?search=doe')
       expect(resolveSafeStaffReturnUrl(null)).toBe('/admin')
       expect(resolveSafeStaffReturnUrl('')).toBe('/admin')
@@ -73,10 +80,31 @@ describe('authentication deployment configuration', () => {
       expect(resolveSafeStaffReturnUrl('//evil.example.com/admin')).toBe('/admin')
       expect(resolveSafeStaffReturnUrl('/\\evil.com')).toBe('/admin')
       expect(resolveSafeStaffReturnUrl('/\t/evil.com')).toBe('/admin')
+      expect(resolveSafeStaffReturnUrl('/admin\r\nSet-Cookie:x=1')).toBe('/admin')
       expect(resolveSafeStaffReturnUrl('/admin/../portal')).toBe('/admin')
+      expect(resolveSafeStaffReturnUrl('/admin/%2e%2e/portal')).toBe('/admin')
       expect(resolveSafeStaffReturnUrl('/portal/returns')).toBe('/admin')
       expect(resolveSafeStaffReturnUrl('/staff/sign-in')).toBe('/admin')
       expect(resolveSafeStaffReturnUrl('javascript:alert(1)')).toBe('/admin')
+    })
+
+    it('builds safe /staff/sign-in URLs and persists validated return_to across MFA substeps', () => {
+      expect(buildStaffSignInUrl('/admin')).toBe('/staff/sign-in')
+      expect(buildStaffSignInUrl('//evil.com')).toBe('/staff/sign-in')
+      expect(buildStaffSignInUrl('/portal/returns')).toBe('/staff/sign-in')
+      expect(buildStaffSignInUrl('/admin/time?date=2026-12-06#active')).toBe(
+        '/staff/sign-in?return_to=%2Fadmin%2Ftime%3Fdate%3D2026-12-06%23active',
+      )
+
+      clearSafeStaffReturnUrl()
+      expect(readSafeStaffReturnUrl()).toBe('/admin')
+
+      saveSafeStaffReturnUrl('/admin/time?date=2026-12-06#active')
+      expect(readSafeStaffReturnUrl()).toBe('/admin/time?date=2026-12-06#active')
+
+      // Invalid values clear stored return_to instead of retaining stale/unsafe targets
+      saveSafeStaffReturnUrl('//evil.com')
+      expect(readSafeStaffReturnUrl()).toBe('/admin')
     })
 
     it('detects cross-entrance navigation only when shared staff login is enabled', () => {

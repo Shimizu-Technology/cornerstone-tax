@@ -1,7 +1,11 @@
+import { useEffect } from 'react'
 import { useAuth, useUser, RedirectToSignIn } from '@clerk/clerk-react'
 import { Navigate, useLocation } from 'react-router-dom'
 import { useAuthContext } from '../../contexts/AuthContext'
-import { resolveSafeStaffReturnUrl } from '../../lib/authConfiguration'
+import {
+  buildStaffSignInUrl,
+  isSharedStaffLoginFlagEnabled,
+} from '../../lib/authConfiguration'
 import AuthDenialScreen from './AuthDenialScreen'
 
 interface ClerkProtectedContentProps {
@@ -23,6 +27,14 @@ export default function ClerkProtectedContent({ children, requiredRole }: ClerkP
     refreshAuth,
   } = useAuthContext()
 
+  const sharedStaffFlagEnabled = isSharedStaffLoginFlagEnabled(
+    import.meta.env.VITE_STAFF_SHARED_LOGIN_ENABLED,
+  )
+  const isStaffRoute =
+    requiredRole === 'staff' || requiredRole === 'admin' || requiredRole === 'employee'
+  const requestedLocation = `${location.pathname}${location.search}${location.hash}`
+  const staffSignInTarget = buildStaffSignInUrl(requestedLocation)
+
   const hasRequiredRole = !requiredRole || (
     requiredRole === 'staff' ? isStaff :
     requiredRole === 'admin' ? userRole === 'admin' :
@@ -37,6 +49,18 @@ export default function ClerkProtectedContent({ children, requiredRole }: ClerkP
     !hasRequiredRole ? 'access_denied' :
     'authorized'
 
+  const requiresFullReloadToStaffEntrance =
+    authStatus === 'unauthenticated' &&
+    authEntrance !== 'payroll_staff' &&
+    isStaffRoute &&
+    sharedStaffFlagEnabled
+
+  useEffect(() => {
+    if (requiresFullReloadToStaffEntrance) {
+      window.location.replace(staffSignInTarget)
+    }
+  }, [requiresFullReloadToStaffEntrance, staffSignInTarget])
+
   if (!isLoaded || authStatus === 'loading') {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -47,14 +71,22 @@ export default function ClerkProtectedContent({ children, requiredRole }: ClerkP
 
   if (authStatus === 'unauthenticated') {
     if (authEntrance === 'payroll_staff') {
-      const requestedDestination = resolveSafeStaffReturnUrl(
-        `${location.pathname}${location.search}${location.hash}`,
+      return <Navigate to={staffSignInTarget} replace />
+    }
+    if (requiresFullReloadToStaffEntrance) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-gray-50 px-6 text-center">
+          <div>
+            <p className="text-sm text-gray-600 mb-4">Redirecting to the Cornerstone Tax staff entrance…</p>
+            <a
+              href={staffSignInTarget}
+              className="inline-flex min-h-11 items-center justify-center rounded-lg bg-primary px-5 py-2.5 text-sm font-medium text-white hover:bg-primary-dark transition-colors"
+            >
+              Go to Staff Sign-In
+            </a>
+          </div>
+        </div>
       )
-      const signInTarget =
-        requestedDestination === '/admin'
-          ? '/staff/sign-in'
-          : `/staff/sign-in?return_to=${encodeURIComponent(requestedDestination)}`
-      return <Navigate to={signInTarget} replace />
     }
     return <RedirectToSignIn signInForceRedirectUrl={window.location.href} />
   }
@@ -64,6 +96,7 @@ export default function ClerkProtectedContent({ children, requiredRole }: ClerkP
       <AuthDenialScreen
         code={authErrorCode}
         message={authErrorMessage}
+        returnTo={isStaffRoute ? requestedLocation : undefined}
         onRetry={refreshAuth}
       />
     )

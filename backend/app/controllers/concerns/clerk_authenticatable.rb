@@ -81,6 +81,7 @@ module ClerkAuthenticatable
   end
 
   def render_auth_failure(result)
+    response.headers["Cache-Control"] = "no-store"
     payload = { error: result.error }
     payload[:code] = result.code if result.code.present?
     render json: payload, status: result.status

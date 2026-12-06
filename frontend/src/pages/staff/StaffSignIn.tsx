@@ -1,20 +1,50 @@
+import { useEffect } from 'react'
 import { SignIn } from '@clerk/clerk-react'
-import { Navigate, useSearchParams } from 'react-router-dom'
+import { Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { useAuthContext } from '../../contexts/AuthContext'
 import AuthDenialScreen from '../../components/auth/AuthDenialScreen'
 import {
+  clearSafeStaffReturnUrl,
   isSharedStaffLoginFlagEnabled,
+  readSafeStaffReturnUrl,
   resolveSafeStaffReturnUrl,
+  saveSafeStaffReturnUrl,
 } from '../../lib/authConfiguration'
 
+function resolveStaffSignInReturnTo({
+  rawParam,
+  hash,
+  isSubpath,
+}: {
+  rawParam: string | null
+  hash: string
+  isSubpath: boolean
+}): string {
+  if (rawParam !== null) {
+    const candidate = !rawParam.includes('#') && hash ? `${rawParam}${hash}` : rawParam
+    return resolveSafeStaffReturnUrl(candidate)
+  }
+
+  if (isSubpath) {
+    return readSafeStaffReturnUrl()
+  }
+
+  return '/admin'
+}
+
 export default function StaffSignIn() {
+  const location = useLocation()
   const [searchParams] = useSearchParams()
   const sharedStaffFlagEnabled = isSharedStaffLoginFlagEnabled(
     import.meta.env.VITE_STAFF_SHARED_LOGIN_ENABLED,
   )
-  const returnTo = resolveSafeStaffReturnUrl(
-    searchParams.get('return_to') ?? searchParams.get('redirect_url'),
-  )
+  const rawReturnParam = searchParams.get('return_to') ?? searchParams.get('redirect_url')
+  const isSubpath = location.pathname.replace(/\/+$/, '').toLowerCase() !== '/staff/sign-in'
+  const returnTo = resolveStaffSignInReturnTo({
+    rawParam: rawReturnParam,
+    hash: location.hash,
+    isSubpath,
+  })
   const {
     isClerkEnabled,
     isSignedIn,
@@ -24,6 +54,22 @@ export default function StaffSignIn() {
     authErrorMessage,
     refreshAuth,
   } = useAuthContext()
+
+  useEffect(() => {
+    if (!sharedStaffFlagEnabled || (isSignedIn && isStaff)) {
+      clearSafeStaffReturnUrl()
+      return
+    }
+
+    if (rawReturnParam !== null) {
+      saveSafeStaffReturnUrl(returnTo)
+      return
+    }
+
+    if (!isSubpath) {
+      clearSafeStaffReturnUrl()
+    }
+  }, [sharedStaffFlagEnabled, isSignedIn, isStaff, rawReturnParam, returnTo, isSubpath])
 
   // When the shared staff entrance is switched OFF (default), preserve existing /admin flow.
   if (!sharedStaffFlagEnabled) {
@@ -66,6 +112,7 @@ export default function StaffSignIn() {
       <AuthDenialScreen
         code={authErrorCode}
         message={authErrorMessage}
+        returnTo={returnTo}
         onRetry={refreshAuth}
       />
     )
