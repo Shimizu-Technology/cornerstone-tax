@@ -19,6 +19,41 @@ RSpec.describe ClientStatusEvent, type: :model do
     expect(client.reload.archived_at).to be_present
   end
 
+  it "keeps a merged client merged when it is archived again" do
+    client.archive!(merged_into: target, actor: staff)
+    archived_at = client.reload.archived_at
+
+    expect(client.archive!(actor: staff)).to be(false)
+
+    expect(client.reload.archived_at).to eq(archived_at)
+    expect(client.status_events.chronological.map(&:kind)).to eq(%w[merged])
+    row = Payroll::WorkChoicesBuilder.new.call[:clients].find { |c| c[:id] == client.id }
+    expect(row).to include(status: "merged", merged_into_client_id: target.id)
+  end
+
+  it "records a merge for a client that was already archived, once" do
+    client.archive!
+    client.archive!(merged_into: target)
+    client.archive!(merged_into: target)
+
+    expect(client.status_events.chronological.map(&:kind)).to eq(%w[archived merged])
+  end
+
+  it "appends no event when an active client is unarchived" do
+    expect(client.unarchive!(actor: staff)).to be(false)
+    expect(client.status_events).to be_empty
+  end
+
+  it "records the internal client coming back when its archived name is adopted" do
+    old = Client.create!(first_name: "I", last_name: "C", client_type: "business", business_name: Client::INTERNAL_NAME)
+    old.archive!
+
+    expect(Client.ensure_internal!.id).to eq(old.id)
+
+    expect(old.reload.archived_at).to be_nil
+    expect(old.status_events.chronological.map(&:kind)).to eq(%w[archived unarchived])
+  end
+
   it "records nothing when the client can't be archived" do
     internal = Client.ensure_internal!
 

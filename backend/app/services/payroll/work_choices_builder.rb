@@ -11,7 +11,6 @@ module Payroll
   # contact details, pay data or return information.
   class WorkChoicesBuilder
     SCHEMA_VERSION = "1.0"
-    MAX_MERGE_HOPS = 20
 
     def call
       # One snapshot, so a merge can't appear in the events without its client.
@@ -65,13 +64,13 @@ module Payroll
     end
 
     # Follows a merge chain to the client whose work this client's work now
-    # belongs to; nil when the chain ends in an archived client or loops.
+    # belongs to; nil when the chain ends in an archived client or loops. Every
+    # step visits a new client, so a finite chain of any length ends.
     def current_target(client_id, by_id, latest_by_client)
-      seen = []
-      MAX_MERGE_HOPS.times do
-        return nil if client_id.nil? || seen.include?(client_id)
+      seen = Set.new
+      loop do
+        return nil if client_id.nil? || !seen.add?(client_id)
 
-        seen << client_id
         client = by_id[client_id]
         return nil if client.nil?
         return client.id if client.archived_at.nil?
@@ -81,7 +80,6 @@ module Payroll
 
         client_id = latest.merged_into_client_id
       end
-      nil
     end
 
     def category_row(category)

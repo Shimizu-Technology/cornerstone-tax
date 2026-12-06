@@ -84,7 +84,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.datetime "created_at", null: false
     t.index ["actor_user_id"], name: "index_client_status_events_on_actor_user_id"
     t.index ["client_id", "effective_at", "id"], name: "idx_client_status_events_client_history"
-    t.index ["client_id"], name: "index_client_status_events_on_client_id"
     t.index ["merged_into_client_id"], name: "index_client_status_events_on_merged_into_client_id"
     t.check_constraint "(kind::text = 'merged'::text) = (merged_into_client_id IS NOT NULL) AND merged_into_client_id IS DISTINCT FROM client_id", name: "client_status_events_merge_target_check"
     t.check_constraint "kind::text = ANY (ARRAY['archived'::character varying, 'unarchived'::character varying, 'merged'::character varying]::text[])", name: "client_status_events_kind_check"

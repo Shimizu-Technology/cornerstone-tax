@@ -10,6 +10,8 @@ module Api
       # and signature scheme over this path). Read-only.
       class WorkChoicesController < WorkHoursController
         def show
+          # Taxpayer display names and live archive/merge state: never cached.
+          response.headers["Cache-Control"] = "no-store"
           render json: ::Payroll::WorkChoicesBuilder.new.call
         end
       end

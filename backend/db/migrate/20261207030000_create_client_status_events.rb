@@ -7,7 +7,8 @@
 class CreateClientStatusEvents < ActiveRecord::Migration[8.1]
   def up
     create_table :client_status_events do |t|
-      t.references :client, null: false, foreign_key: { on_delete: :restrict }
+      # The history index below leads with client_id, so no separate one.
+      t.references :client, null: false, index: false, foreign_key: { on_delete: :restrict }
       t.string :kind, null: false
       t.datetime :effective_at, null: false
       t.references :merged_into_client, foreign_key: { to_table: :clients, on_delete: :restrict }

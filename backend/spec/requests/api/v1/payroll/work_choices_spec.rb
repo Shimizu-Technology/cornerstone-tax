@@ -44,6 +44,12 @@ RSpec.describe "Api::V1::Payroll::WorkChoices", type: :request do
     expect(json[:tasks]).to include(a_hash_including(id: bank_rec.id, category_id: bookkeeping.id, is_active: true))
   end
 
+  it "is never cached" do
+    get path, headers: signature_headers
+
+    expect(response.headers["Cache-Control"]).to eq("no-store")
+  end
+
   it "sends no contact details" do
     get path, headers: signature_headers
 
@@ -105,6 +111,17 @@ RSpec.describe "Api::V1::Payroll::WorkChoices", type: :request do
     expect(alpha_row).to include(status: "merged", merged_into_client_id: beta.id, current_client_id: gamma.id)
     expect(json[:clients].find { |c| c[:id] == beta.id }).to include(status: "merged", current_client_id: gamma.id)
     expect(json[:client_events]).to include(a_hash_including(client_id: alpha.id, kind: "merged", merged_into_client_id: beta.id))
+  end
+
+  it "follows a merge chain longer than 20 hops to the client still in use" do
+    chain = Array.new(26) { |i| Client.create!(first_name: "C#{i}", last_name: "C", client_type: "business", business_name: "Chain #{i}") }
+    chain.each_cons(2) { |from, to| from.archive!(merged_into: to) }
+    get path, headers: signature_headers
+
+    rows = json[:clients].index_by { |c| c[:id] }
+    expect(rows[chain.first.id]).to include(status: "merged", current_client_id: chain.last.id)
+    expect(rows[chain[24].id]).to include(status: "merged", current_client_id: chain.last.id)
+    expect(rows[chain.last.id]).to include(status: "active", current_client_id: chain.last.id)
   end
 
   it "has no current client when a merge chain ends in an archived client" do
