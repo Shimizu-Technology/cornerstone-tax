@@ -29,6 +29,7 @@ class Client < ApplicationRecord
   has_many :operation_cycles, dependent: :destroy
   has_many :operation_tasks, dependent: :destroy
   has_many :daily_tasks, dependent: :nullify
+  has_many :status_events, class_name: "ClientStatusEvent", dependent: :restrict_with_error
 
   validates :first_name, presence: true
   validates :last_name, presence: true
@@ -83,12 +84,24 @@ class Client < ApplicationRecord
     archived_at.present?
   end
 
-  def archive!
-    update!(archived_at: Time.current)
+  # Archiving, unarchiving and merging also append to the status history
+  # Payroll reads (ClientStatusEvent), in the same transaction. A merge
+  # archives the client and records the client it was merged into.
+  def archive!(merged_into: nil, actor: nil)
+    transaction do
+      now = Time.current
+      update!(archived_at: now)
+      status_events.create!(kind: merged_into ? "merged" : "archived", effective_at: now,
+                            merged_into_client: merged_into, actor_user: actor, created_at: now)
+    end
   end
 
-  def unarchive!
-    update!(archived_at: nil)
+  def unarchive!(actor: nil)
+    transaction do
+      now = Time.current
+      update!(archived_at: nil)
+      status_events.create!(kind: "unarchived", effective_at: now, actor_user: actor, created_at: now)
+    end
   end
 
   # Encrypt sensitive bank information at rest

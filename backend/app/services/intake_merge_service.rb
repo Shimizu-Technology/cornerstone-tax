@@ -9,7 +9,8 @@
 # - The intake's return work (documents, income sources, activity) moves to
 #   the existing client's return for that year, or the intake return itself
 #   moves when the existing client has none.
-# - The separate client record the intake created is then archived.
+# - The separate client record the intake created is then archived and
+#   recorded as merged into the existing client (ClientStatusEvent).
 class IntakeMergeService
   class Error < StandardError; end
 
@@ -78,7 +79,7 @@ class IntakeMergeService
       added_dependents = copy_dependents
       target_return = move_return_work
 
-      @intake_client.reload.archive!
+      @intake_client.reload.archive!(merged_into: @existing_client, actor: @user)
       @submission.update!(
         status: "linked",
         client: @existing_client,

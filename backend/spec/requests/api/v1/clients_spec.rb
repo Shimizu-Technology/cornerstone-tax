@@ -183,6 +183,7 @@ RSpec.describe "Api::V1::Clients", type: :request do
       body = JSON.parse(response.body, symbolize_names: true)
       expect(body[:client][:id]).to eq(client.id)
       expect(client.reload).to be_archived
+      expect(client.status_events.sole).to have_attributes(kind: "archived", actor_user_id: staff_user.id, merged_into_client_id: nil)
 
       log = AuditLog.where(auditable: client).sole
       expect(log).to have_attributes(action: "archived", user_id: staff_user.id, metadata: "Archived Archive Me")
@@ -196,6 +197,7 @@ RSpec.describe "Api::V1::Clients", type: :request do
 
       expect(response).to have_http_status(:ok)
       expect(client.reload).not_to be_archived
+      expect(client.status_events.chronological.map(&:kind)).to eq(%w[archived unarchived])
       expect(AuditLog.where(auditable: client).sole).to have_attributes(action: "unarchived", user_id: staff_user.id)
     end
 
