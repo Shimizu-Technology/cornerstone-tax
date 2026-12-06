@@ -59,6 +59,7 @@ class PayrollStaffAuthClient
     :issuer,
     :clerk_id,
     :payroll_user_id,
+    :grant_id,
     :tax_role,
     :tax_user_id,
     :mfa_verified,
@@ -210,12 +211,18 @@ class PayrollStaffAuthClient
         return deny(:service_unavailable, "invalid_verification_response", "Invalid payroll_user_id in Payroll verification response")
       end
 
+      grant_id = parse_optional_positive_integer(body["grant_id"])
+      if grant_id == :invalid
+        return deny(:service_unavailable, "invalid_verification_response", "Invalid grant_id in Payroll verification response")
+      end
+
       Result.new(
         authorized: true,
         status: :ok,
         issuer: normalized_issuer,
         clerk_id: clerk_id,
         payroll_user_id: payroll_user_id,
+        grant_id: grant_id,
         tax_role: tax_role,
         tax_user_id: tax_user_id,
         mfa_verified: true

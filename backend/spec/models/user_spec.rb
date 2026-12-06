@@ -217,5 +217,30 @@ RSpec.describe User, type: :model do
       expect(staff).not_to be_valid
       expect(staff.errors[:payroll_clerk_id]).to include("cannot use the payroll_only_ sentinel prefix")
     end
+
+    it "validates payroll_grant_id uniqueness, positivity, staff-only constraint, and tracks unlinked grants" do
+      staff_a = create(:user, :employee, payroll_grant_id: 4001)
+      expect(staff_a).to be_persisted
+      expect(staff_a).to be_has_payroll_shared_identity
+
+      dup_grant = build(:user, :admin, payroll_grant_id: 4001)
+      expect(dup_grant).not_to be_valid
+
+      non_positive = build(:user, :employee, payroll_grant_id: 0)
+      expect(non_positive).not_to be_valid
+
+      staff_a.update!(unlinked_payroll_grant_ids: [ 3999, 4000 ])
+      expect(staff_a.payroll_grant_unlinked?(3999)).to eq(true)
+      expect(staff_a.payroll_grant_unlinked?("4000")).to eq(true)
+      expect(staff_a.payroll_grant_unlinked?(4001)).to eq(false)
+      expect(staff_a.payroll_grant_unlinked?(nil)).to eq(false)
+
+      client_user = create(:user, role: "client")
+      client_user.payroll_grant_id = 4002
+      expect(client_user).not_to be_valid
+      expect {
+        client_user.update_columns(payroll_grant_id: 4002)
+      }.to raise_error(ActiveRecord::StatementInvalid)
+    end
   end
 end

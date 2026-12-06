@@ -56,6 +56,7 @@ class User < ApplicationRecord
   validates :termination_reason, length: { maximum: 2_000 }, allow_blank: true
   validates :payroll_clerk_id, uniqueness: true, allow_nil: true
   validates :payroll_user_id, uniqueness: true, allow_nil: true
+  validates :payroll_grant_id, uniqueness: true, numericality: { only_integer: true, greater_than: 0 }, allow_nil: true
   validate :validate_payroll_shared_staff_identity
 
   before_validation :normalize_payroll_identity
@@ -149,7 +150,14 @@ class User < ApplicationRecord
     payroll_clerk_id.present? ||
       payroll_issuer.present? ||
       payroll_user_id.present? ||
+      payroll_grant_id.present? ||
       shared_staff_login_migrated_at.present?
+  end
+
+  def payroll_grant_unlinked?(grant_id)
+    return false if grant_id.blank?
+
+    Array(unlinked_payroll_grant_ids).map(&:to_i).include?(grant_id.to_i)
   end
 
   def payroll_only_clerk_id?

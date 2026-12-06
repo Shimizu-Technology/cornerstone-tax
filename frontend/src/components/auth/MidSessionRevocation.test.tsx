@@ -278,4 +278,128 @@ describe('Mid-session shared-auth revocation', () => {
     expect(screen.queryByText('Protected Staging Workspace')).not.toBeInTheDocument()
     expect(authMeCalls).toBe(2)
   })
+
+  it('transitions immediately to AuthDenialScreen when a protected API call returns 403 tax_role_mismatch', async () => {
+    let mismatched = false
+    let authMeCalls = 0
+
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v1/auth/me')) {
+        authMeCalls += 1
+        if (mismatched) {
+          return jsonResponse(403, {
+            code: 'tax_role_mismatch',
+            error: 'Your Cornerstone Payroll staff grant role does not match your Cornerstone Tax role. Contact an administrator.',
+          })
+        }
+        return jsonResponse(200, {
+          user: {
+            id: 5,
+            email: 'staff@example.com',
+            first_name: 'Alex',
+            last_name: 'Staff',
+            full_name: 'Alex Staff',
+            role: 'employee',
+            is_admin: false,
+            is_staff: true,
+            is_client: false,
+            employment_status: 'active',
+            client_id: null,
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        })
+      }
+
+      return jsonResponse(403, {
+        code: 'tax_role_mismatch',
+        error: 'Your Cornerstone Payroll staff grant role does not match your Cornerstone Tax role. Contact an administrator.',
+      })
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/admin']}>
+        <AuthProvider isClerkEnabled authEntrance="payroll_staff">
+          <ClerkProtectedContent requiredRole="staff">
+            <div>Protected Role Workspace</div>
+          </ClerkProtectedContent>
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('Protected Role Workspace')).toBeInTheDocument()
+    expect(authMeCalls).toBe(1)
+
+    mismatched = true
+    const result = await api.getServiceTypes()
+    expect(result.status).toBe(403)
+    expect(result.code).toBe('tax_role_mismatch')
+
+    await waitFor(() => {
+      expect(screen.getByText('Tax role mismatch')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Protected Role Workspace')).not.toBeInTheDocument()
+    expect(authMeCalls).toBe(2)
+  })
+
+  it('transitions immediately to AuthDenialScreen when a protected API call returns 403 tax_staff_role_required', async () => {
+    let demoted = false
+    let authMeCalls = 0
+
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v1/auth/me')) {
+        authMeCalls += 1
+        if (demoted) {
+          return jsonResponse(403, {
+            code: 'tax_staff_role_required',
+            error: 'Shared staff access is only permitted for staff accounts.',
+          })
+        }
+        return jsonResponse(200, {
+          user: {
+            id: 6,
+            email: 'staff@example.com',
+            first_name: 'Alex',
+            last_name: 'Staff',
+            full_name: 'Alex Staff',
+            role: 'employee',
+            is_admin: false,
+            is_staff: true,
+            is_client: false,
+            employment_status: 'active',
+            client_id: null,
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        })
+      }
+
+      return jsonResponse(403, {
+        code: 'tax_staff_role_required',
+        error: 'Shared staff access is only permitted for staff accounts.',
+      })
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/admin']}>
+        <AuthProvider isClerkEnabled authEntrance="payroll_staff">
+          <ClerkProtectedContent requiredRole="staff">
+            <div>Protected Staff Role Workspace</div>
+          </ClerkProtectedContent>
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('Protected Staff Role Workspace')).toBeInTheDocument()
+    expect(authMeCalls).toBe(1)
+
+    demoted = true
+    const result = await api.getServiceTypes()
+    expect(result.status).toBe(403)
+    expect(result.code).toBe('tax_staff_role_required')
+
+    await waitFor(() => {
+      expect(screen.getByText('Tax staff access unavailable')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Protected Staff Role Workspace')).not.toBeInTheDocument()
+    expect(authMeCalls).toBe(2)
+  })
 })

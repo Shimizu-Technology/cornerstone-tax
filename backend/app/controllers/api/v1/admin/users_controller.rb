@@ -76,13 +76,19 @@ module Api
             return render json: { error: "Legacy Tax staff invitations are disabled while shared Payroll staff sign-in is enabled" }, status: :unprocessable_entity
           end
 
+          if User::STAFF_ROLES.include?(role) && !TaxRequestAuthenticator.shared_staff_login_enabled? && requested_identity_mode == "payroll_only"
+            return render json: {
+              error: "Shared Payroll staff invitations are disabled while shared Payroll staff sign-in is disabled",
+              code: "shared_staff_login_disabled"
+            }, status: :unprocessable_entity
+          end
+
           use_payroll_only_identity =
             User::STAFF_ROLES.include?(role) &&
-            (TaxRequestAuthenticator.shared_staff_login_enabled? || requested_identity_mode == "payroll_only")
+            TaxRequestAuthenticator.shared_staff_login_enabled?
 
           # Client role requires a client_id
           client_id = params[:client_id]
-          pending_client_user_to_clear = nil
           if role == "client"
             if client_id.blank?
               return render json: { error: "Client ID is required for client role" }, status: :unprocessable_entity
@@ -95,46 +101,57 @@ module Api
             unless Client.exists?(id: client_id)
               return render json: { error: "Client not found" }, status: :unprocessable_entity
             end
-            existing_client_user = User.find_by(client_id: client_id)
-            if existing_client_user
-              if existing_client_user.activated_identity?
-                return render json: { error: "This client already has a portal account" }, status: :unprocessable_entity
-              else
-                pending_client_user_to_clear = existing_client_user
-              end
-            end
           end
 
-          # Check if email already exists — re-invite only within the same staff/client boundary if never activated
-          existing_user = User.find_by("LOWER(email) = ?", email)
-          if existing_user
-            if existing_user.terminated?
-              return render json: { error: "This user is terminated. Reactivate the existing profile instead of inviting a duplicate." }, status: :unprocessable_entity
+          # Lock existing user row inside a transaction before checking activation status so
+          # a concurrent first-time Payroll sign-in cannot race with re-invitation.
+          created_or_reinvited = nil
+          invitation_error = nil
+
+          ActiveRecord::Base.transaction do
+            pending_client_user_to_clear = nil
+            if role == "client"
+              existing_client_user = User.lock("FOR UPDATE").find_by(client_id: client_id)
+              if existing_client_user
+                if existing_client_user.activated_identity?
+                  invitation_error = "This client already has a portal account"
+                  next
+                else
+                  pending_client_user_to_clear = existing_client_user
+                end
+              end
             end
 
-            if existing_user.staff_role? != User::STAFF_ROLES.include?(role)
-              existing_kind = existing_user.staff_role? ? "staff" : "client"
-              return render json: {
-                error: "A #{existing_kind} account with this email already exists. Change roles explicitly instead of inviting across staff and client accounts."
-              }, status: :unprocessable_entity
-            end
-
-            if existing_user.activated_identity?
-              return render json: { error: "A user with this email already exists and has an active account" }, status: :unprocessable_entity
-            end
-
-            if !use_payroll_only_identity && existing_user.payroll_only_clerk_id?
-              return render json: { error: "This staff account is provisioned for shared Cornerstone Payroll sign-in and cannot be converted to a legacy invitation." }, status: :unprocessable_entity
-            end
-
-            next_clerk_id =
-              if use_payroll_only_identity
-                existing_user.payroll_only_clerk_id? ? existing_user.clerk_id : User.generate_payroll_only_clerk_id
-              else
-                User.generate_pending_clerk_id
+            existing_user = User.lock("FOR UPDATE").find_by("LOWER(email) = ?", email)
+            if existing_user
+              if existing_user.terminated?
+                invitation_error = "This user is terminated. Reactivate the existing profile instead of inviting a duplicate."
+                next
               end
 
-            ActiveRecord::Base.transaction do
+              if existing_user.staff_role? != User::STAFF_ROLES.include?(role)
+                existing_kind = existing_user.staff_role? ? "staff" : "client"
+                invitation_error = "A #{existing_kind} account with this email already exists. Change roles explicitly instead of inviting across staff and client accounts."
+                next
+              end
+
+              if existing_user.activated_identity?
+                invitation_error = "A user with this email already exists and has an active account"
+                next
+              end
+
+              if !use_payroll_only_identity && existing_user.payroll_only_clerk_id?
+                invitation_error = "This staff account is provisioned for shared Cornerstone Payroll sign-in and cannot be converted to a legacy invitation."
+                next
+              end
+
+              next_clerk_id =
+                if use_payroll_only_identity
+                  existing_user.payroll_only_clerk_id? ? existing_user.clerk_id : User.generate_payroll_only_clerk_id
+                else
+                  User.generate_pending_clerk_id
+                end
+
               if pending_client_user_to_clear && pending_client_user_to_clear.id != existing_user.id
                 pending_client_user_to_clear.update_columns(client_id: nil)
               end
@@ -157,178 +174,62 @@ module Api
                 },
                 metadata: use_payroll_only_identity ? "Re-invited first-time shared Payroll staff member" : "Re-invited pending #{existing_user.role} user"
               )
+              created_or_reinvited = existing_user
+            else
+              if pending_client_user_to_clear
+                pending_client_user_to_clear.update_columns(client_id: nil)
+              end
+              @user = User.create!(
+                email: email,
+                first_name: first_name,
+                last_name: last_name.presence,
+                role: role,
+                client_id: role == "client" ? client_id : nil,
+                clerk_id: use_payroll_only_identity ? User.generate_payroll_only_clerk_id : User.generate_pending_clerk_id
+              )
+              AuditLog.log(
+                auditable: @user,
+                action: "created",
+                user: current_user,
+                changes_made: {
+                  "role" => { from: nil, to: @user.role },
+                  "identity_mode" => { from: nil, to: @user.identity_mode }
+                },
+                metadata: use_payroll_only_identity ? "Invited first-time shared Payroll staff member" : "Invited #{@user.role} user"
+              )
+              created_or_reinvited = @user
             end
-            email_sent = send_invitation_email(existing_user)
-            return render json: { user: serialize_user(existing_user), invitation_email_sent: email_sent }, status: :created
           end
 
-          # Create a new user
-          ActiveRecord::Base.transaction do
-            if pending_client_user_to_clear
-              pending_client_user_to_clear.update_columns(client_id: nil)
-            end
-            @user = User.create!(
-              email: email,
-              first_name: first_name,
-              last_name: last_name.presence,
-              role: role,
-              client_id: role == "client" ? client_id : nil,
-              clerk_id: use_payroll_only_identity ? User.generate_payroll_only_clerk_id : User.generate_pending_clerk_id
-            )
-            AuditLog.log(
-              auditable: @user,
-              action: "created",
-              user: current_user,
-              changes_made: {
-                "role" => { from: nil, to: @user.role },
-                "identity_mode" => { from: nil, to: @user.identity_mode }
-              },
-              metadata: use_payroll_only_identity ? "Invited first-time shared Payroll staff member" : "Invited #{@user.role} user"
-            )
+          if invitation_error.present?
+            return render json: { error: invitation_error }, status: :unprocessable_entity
           end
-          email_sent = send_invitation_email(@user)
-          render json: { user: serialize_user(@user), invitation_email_sent: email_sent }, status: :created
+
+          email_sent = send_invitation_email(created_or_reinvited)
+          render json: { user: serialize_user(created_or_reinvited), invitation_email_sent: email_sent }, status: :created
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages.join(", ") }, status: :unprocessable_entity
         end
 
         # PATCH /api/v1/admin/users/:id
         def update
-          requested_role = params[:role].to_s.strip.presence
-          if requested_role.present? && !%w[admin employee client].include?(requested_role)
-            return render json: { error: "Role must be admin, employee, or client" }, status: :unprocessable_entity
-          end
+          result = ::Admin::UserRoleTransitionService.call(
+            user: @user,
+            actor: current_user,
+            requested_role: params[:role],
+            flexible_hours_present: params.key?(:flexible_hours),
+            flexible_hours: params.key?(:flexible_hours) ? parse_strict_boolean(params[:flexible_hours]) : nil,
+            unlink_payroll_identity: truthy_flag?(params[:unlink_payroll_identity]),
+            confirm_payroll_grant_revoked: truthy_flag?(params[:confirm_payroll_grant_revoked]),
+            transition_to_shared_staff: truthy_flag?(params[:transition_to_shared_staff])
+          )
 
-          # Prevent changing own role (safety)
-          if @user.id == current_user.id && requested_role.present? && requested_role != current_user.role
-            return render json: { error: "You cannot change your own role" }, status: :unprocessable_entity
-          end
-
-          requested_flexible_hours = nil
-          if params.key?(:flexible_hours)
-            requested_flexible_hours = parse_strict_boolean(params[:flexible_hours])
-            return render json: { error: "Flexible hours must be true or false" }, status: :unprocessable_entity if requested_flexible_hours.nil?
-          end
-
-          unlink_payroll_identity = truthy_flag?(params[:unlink_payroll_identity])
-          transition_to_shared_staff = truthy_flag?(params[:transition_to_shared_staff])
-
-          # Locked and re-read first, so role/identity rules and audit rows reflect
-          # the exact transition even when two admins update the user concurrently.
-          error_message = nil
-          saved = @user.with_lock(User::ROW_MUTEX) do
-            permitted = {}
-            unlinked_snapshot = nil
-            transitioned_to_shared_staff = false
-            previous_identity_mode = @user.identity_mode
-
-            if requested_role.present? && requested_role != @user.role
-              if @user.terminated?
-                error_message = "Cannot change role for a terminated user"
-                next false
-              end
-
-              if requested_role == "client"
-                if @user.client_id.blank?
-                  error_message = "Cannot set role to client without a linked client profile"
-                  next false
-                end
-
-                if @user.payroll_only_clerk_id?
-                  error_message = "Cannot change a Payroll-only staff account to client because it has no Cornerstone Tax client login. Create or invite a separate client portal account instead."
-                  next false
-                end
-
-                if @user.has_payroll_shared_identity?
-                  unless unlink_payroll_identity
-                    error_message = "Cannot change a Payroll-linked staff account to client while Payroll shared staff identity is linked. Revoke the Payroll Tax grant and confirm unlinking first."
-                    next false
-                  end
-
-                  if @user.pending_legacy_invite?
-                    error_message = "Cannot unlink Payroll identity without a bound Cornerstone Tax client login"
-                    next false
-                  end
-
-                  unlinked_snapshot = payroll_identity_snapshot(@user)
-                  permitted[:payroll_clerk_id] = nil
-                  permitted[:payroll_issuer] = nil
-                  permitted[:payroll_user_id] = nil
-                  permitted[:shared_staff_login_migrated_at] = nil
-                end
-
-                permitted[:flexible_hours] = false if @user.flexible_hours?
-                permitted[:role] = "client"
-              elsif @user.client? && User::STAFF_ROLES.include?(requested_role)
-                if TaxRequestAuthenticator.shared_staff_login_enabled? && !transition_to_shared_staff
-                  error_message = "Cannot change a client account to staff while shared Payroll staff sign-in is enabled without transitioning to shared Payroll staff access and issuing a Payroll Tax staff grant."
-                  next false
-                end
-
-                permitted[:role] = requested_role
-                if transition_to_shared_staff
-                  permitted[:client_id] = nil
-                  permitted[:clerk_id] = User.generate_payroll_only_clerk_id
-                  transitioned_to_shared_staff = true
-                end
-              else
-                permitted[:role] = requested_role
-              end
-            end
-
-            target_role = permitted[:role] || @user.role
-            if params.key?(:flexible_hours)
-              if target_role == "client"
-                error_message = "Flexible hours applies to team members only"
-                next false
-              end
-
-              permitted[:flexible_hours] = requested_flexible_hours
-            end
-
-            tracked_keys = %i[role flexible_hours].select { |key| permitted.key?(key) }
-            changes = tracked_keys.to_h { |key| [ key.to_s, [ @user.public_send(key), permitted[key] ] ] }
-                                  .reject { |_, (from, to)| from == to }
-
-            next false unless @user.update(permitted)
-
-            if changes.key?("role")
-              role_changes = {
-                "role" => { from: changes["role"][0], to: changes["role"][1] }
-              }
-              if unlinked_snapshot.present?
-                role_changes["payroll_identity"] = { from: unlinked_snapshot, to: nil }
-              end
-              if transitioned_to_shared_staff
-                role_changes["identity_mode"] = { from: previous_identity_mode, to: @user.identity_mode }
-              end
-              AuditLog.log(
-                auditable: @user,
-                action: "updated",
-                user: current_user,
-                changes_made: role_changes,
-                metadata: role_change_audit_metadata(
-                  from_role: changes["role"][0],
-                  to_role: changes["role"][1],
-                  unlinked_payroll_identity: unlinked_snapshot.present?,
-                  transitioned_to_shared_staff: transitioned_to_shared_staff
-                )
-              )
-            end
-
-            if changes.key?("flexible_hours")
-              AuditLog.log(auditable: @user, action: "updated", user: current_user,
-                           # { from:, to: }, the shape the Activity page reads.
-                           changes_made: { "flexible_hours" => { from: changes["flexible_hours"][0], to: changes["flexible_hours"][1] } },
-                           metadata: "Flexible hours turned #{@user.flexible_hours? ? 'on' : 'off'}")
-            end
-            true
-          end
-
-          if saved
-            render json: { user: serialize_user(@user) }
+          if result.success?
+            render json: { user: serialize_user(result.user) }
           else
-            render json: { error: error_message || @user.errors.full_messages.join(", ") }, status: :unprocessable_entity
+            payload = { error: result.error }
+            payload[:code] = result.error_code if result.error_code.present?
+            render json: payload, status: :unprocessable_entity
           end
         end
 
@@ -517,22 +418,6 @@ module Api
 
         def truthy_flag?(value)
           value == true || value.to_s == "true"
-        end
-
-        def payroll_identity_snapshot(user)
-          {
-            payroll_clerk_id: user.payroll_clerk_id,
-            payroll_issuer: user.payroll_issuer,
-            payroll_user_id: user.payroll_user_id,
-            shared_staff_login_migrated_at: user.shared_staff_login_migrated_at&.iso8601
-          }
-        end
-
-        def role_change_audit_metadata(from_role:, to_role:, unlinked_payroll_identity:, transitioned_to_shared_staff:)
-          details = [ "Role changed from #{from_role} to #{to_role}" ]
-          details << "unlinked Payroll shared staff identity" if unlinked_payroll_identity
-          details << "transitioned to shared Payroll staff identity (requires Payroll grant and MFA)" if transitioned_to_shared_staff
-          details.join("; ")
         end
       end
     end

@@ -30,41 +30,40 @@ class AuditLog < ApplicationRecord
 
   # Helper to get a human-readable description
   def description
-    entity_name =
-      case auditable_type
-      when "TimeEntry"
-        if auditable
-          "time entry (#{auditable.hours}h on #{auditable.work_date})"
-        else
-          "time entry ##{auditable_id}"
-        end
-      when "Client"
-        if auditable
-          "client #{auditable.full_name}"
-        else
-          "client ##{auditable_id}"
-        end
-      when "TaxReturn"
-        if auditable
-          "#{auditable.tax_year} tax return for #{auditable.client&.full_name}"
-        else
-          "tax return ##{auditable_id}"
-        end
-      when "DailyTask"
-        if auditable
-          "daily task \"#{auditable.title}\" (#{auditable.task_date})"
-        else
-          "daily task ##{auditable_id}"
-        end
-      when "User"
-        if auditable
-          "user #{auditable.full_name}"
-        else
-          "user ##{auditable_id}"
-        end
-      else
-        "#{auditable_type.underscore.humanize.downcase} ##{auditable_id}"
-      end
+    entity_name = case auditable_type
+                  when "TimeEntry"
+                    if auditable
+                      "time entry (#{auditable.hours}h on #{auditable.work_date})"
+                    else
+                      "time entry ##{auditable_id}"
+                    end
+                  when "Client"
+                    if auditable
+                      "client #{auditable.full_name}"
+                    else
+                      "client ##{auditable_id}"
+                    end
+                  when "TaxReturn"
+                    if auditable
+                      "#{auditable.tax_year} tax return for #{auditable.client&.full_name}"
+                    else
+                      "tax return ##{auditable_id}"
+                    end
+                  when "DailyTask"
+                    if auditable
+                      "daily task \"#{auditable.title}\" (#{auditable.task_date})"
+                    else
+                      "daily task ##{auditable_id}"
+                    end
+                  when "User"
+                    if auditable
+                      "user #{auditable.full_name}"
+                    else
+                      "user ##{auditable_id}"
+                    end
+                  else
+                    "#{auditable_type.underscore.humanize.downcase} ##{auditable_id}"
+                  end
 
     case action
     when "created"

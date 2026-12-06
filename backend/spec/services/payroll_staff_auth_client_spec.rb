@@ -57,6 +57,8 @@ RSpec.describe PayrollStaffAuthClient do
     expect(result).to be_authorized
     expect(result.issuer).to eq(payroll_issuer)
     expect(result.clerk_id).to eq("user_payroll_123")
+    expect(result.payroll_user_id).to eq(55)
+    expect(result.grant_id).to eq(9)
     expect(result.tax_role).to eq("admin")
     expect(result.tax_user_id).to eq(77)
     expect(result.mfa_verified).to eq(true)
@@ -382,5 +384,29 @@ RSpec.describe PayrollStaffAuthClient do
     expect(result.clerk_id).to eq("user_payroll_tax_only")
     expect(result.tax_role).to eq("employee")
     expect(result.tax_user_id).to eq(19)
+  end
+
+  it "fails closed when 200 response includes an invalid grant_id" do
+    [ "not-an-int", 0, -4 ].each do |bad_grant_id|
+      stub_http_response(
+        code: 200,
+        body: {
+          authorized: true,
+          mfa_verified: true,
+          issuer: payroll_issuer,
+          clerk_id: "user_payroll_123",
+          payroll_user_id: 55,
+          grant_id: bad_grant_id,
+          tax_role: "employee",
+          tax_user_id: 19
+        }
+      )
+
+      result = described_class.verify(token: "jwt-token", origin: origin)
+
+      expect(result).not_to be_authorized
+      expect(result.status).to eq(:service_unavailable)
+      expect(result.code).to eq("invalid_verification_response")
+    end
   end
 end

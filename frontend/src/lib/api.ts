@@ -25,6 +25,8 @@ export function setAuthTokenGetter(getter: () => Promise<string | null>) {
 export const SHARED_AUTH_DENIAL_CODES = new Set([
   'tax_grant_revoked',
   'tax_grant_missing',
+  'tax_role_mismatch',
+  'tax_staff_role_required',
   'account_inactive',
   'account_terminated',
   'session_predates_reactivation',
@@ -2291,7 +2293,11 @@ export const api = {
   updateUserRole: (
     id: number,
     role: 'admin' | 'employee' | 'client',
-    options?: { unlink_payroll_identity?: boolean; transition_to_shared_staff?: boolean }
+    options?: {
+      unlink_payroll_identity?: boolean;
+      confirm_payroll_grant_revoked?: boolean;
+      transition_to_shared_staff?: boolean;
+    }
   ) =>
     fetchApi<{ user: AdminUser }>(`/api/v1/admin/users/${id}`, {
       method: 'PATCH',

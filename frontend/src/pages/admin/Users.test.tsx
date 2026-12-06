@@ -294,6 +294,11 @@ describe('Users', () => {
 
       await waitFor(() => expect(apiMocks.updateUserRole).toHaveBeenCalledWith(3, 'admin'))
       expect(await screen.findByRole('status')).toHaveTextContent(/Cornerstone Tax staff grant role to admin in Cornerstone Payroll/i)
+
+      const dismissButton = screen.getByRole('button', { name: 'Dismiss notice' })
+      expect(dismissButton).toHaveClass('min-h-11', 'min-w-11')
+      fireEvent.click(dismissButton)
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
     } finally {
       vi.unstubAllEnvs()
     }

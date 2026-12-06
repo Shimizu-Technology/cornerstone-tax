@@ -207,6 +207,27 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
       original_key.nil? ? ENV.delete("RESEND_API_KEY") : ENV["RESEND_API_KEY"] = original_key
       original_frontend.nil? ? ENV.delete("FRONTEND_URL") : ENV["FRONTEND_URL"] = original_frontend
     end
+
+    it "rejects explicit identity_mode=payroll_only staff invitations when shared staff login is disabled" do
+      ENV["PAYROLL_SHARED_STAFF_LOGIN_ENABLED"] = "false"
+      admin_headers = headers
+
+      expect {
+        post "/api/v1/admin/users",
+             params: {
+               email: "blocked.payroll.only@example.com",
+               first_name: "Blocked",
+               last_name: "Staff",
+               role: "employee",
+               identity_mode: "payroll_only"
+             },
+             headers: admin_headers
+      }.not_to change(User, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(json[:code]).to eq("shared_staff_login_disabled")
+      expect(json[:error]).to include("disabled")
+    end
   end
 
   describe "PATCH /api/v1/admin/users/:id role transitions and auditing" do
@@ -263,6 +284,7 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
         payroll_clerk_id: "user_payroll_mig_1",
         payroll_issuer: "https://payroll.clerk.accounts.dev",
         payroll_user_id: 912,
+        payroll_grant_id: 7001,
         shared_staff_login_migrated_at: 1.day.ago
       )
 
@@ -273,10 +295,20 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
       expect(migrated.reload.role).to eq("employee")
       expect(migrated.payroll_clerk_id).to eq("user_payroll_mig_1")
 
-      # Succeeds with explicit unlink, clears Payroll fields & flexible_hours, and audits
+      # Refused with unlink_payroll_identity alone unless grant revocation is also confirmed
+      patch "/api/v1/admin/users/#{migrated.id}",
+            params: { role: "client", unlink_payroll_identity: true },
+            headers: headers
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(json[:code]).to eq("payroll_grant_revocation_confirmation_required")
+      expect(migrated.reload.role).to eq("employee")
+      expect(migrated.payroll_grant_id).to eq(7001)
+
+      # Succeeds with explicit unlink + revocation confirmation, clears Payroll fields & flexible_hours,
+      # tombstones grant/user IDs, and audits with flat scalar values
       expect {
         patch "/api/v1/admin/users/#{migrated.id}",
-              params: { role: "client", unlink_payroll_identity: true },
+              params: { role: "client", unlink_payroll_identity: true, confirm_payroll_grant_revoked: true },
               headers: headers
       }.to change { AuditLog.where(auditable: migrated, action: "updated").count }.by(2)
 
@@ -287,11 +319,25 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
       expect(migrated.payroll_clerk_id).to be_nil
       expect(migrated.payroll_issuer).to be_nil
       expect(migrated.payroll_user_id).to be_nil
+      expect(migrated.payroll_grant_id).to be_nil
       expect(migrated.shared_staff_login_migrated_at).to be_nil
+      expect(migrated.unlinked_payroll_grant_ids).to eq([ 7001 ])
+      expect(migrated.last_unlinked_payroll_user_id).to eq(912)
 
       role_log = AuditLog.where(auditable: migrated, action: "updated").find { |l| l.changes_made&.key?("role") }
       expect(role_log.changes_made["role"]).to eq("from" => "employee", "to" => "client")
-      expect(role_log.changes_made.dig("payroll_identity", "from", "payroll_clerk_id")).to eq("user_payroll_mig_1")
+      expect(role_log.changes_made["payroll_clerk_id"]).to eq("from" => "user_payroll_mig_1", "to" => nil)
+      expect(role_log.changes_made["payroll_issuer"]).to eq("from" => "https://payroll.clerk.accounts.dev", "to" => nil)
+      expect(role_log.changes_made["payroll_user_id"]).to eq("from" => 912, "to" => nil)
+      expect(role_log.changes_made["payroll_grant_id"]).to eq("from" => 7001, "to" => nil)
+      expect(role_log.changes_made["shared_staff_login_migrated_at"]["to"]).to be_nil
+      expect(role_log.changes_made).not_to have_key("payroll_identity")
+      role_log.changes_made.each_value do |change|
+        expect(change["from"]).not_to be_a(Hash)
+        expect(change["from"]).not_to be_a(Array)
+        expect(change["to"]).not_to be_a(Hash)
+        expect(change["to"]).not_to be_a(Array)
+      end
     end
 
     it "refuses silent client -> staff promotion while shared staff login is enabled and transitions explicitly when confirmed" do

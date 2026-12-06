@@ -373,7 +373,7 @@ export default function Users() {
         {pageNotice && !showInviteModal && !terminationTarget && (
           <div role="status" className="flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
             <span>{pageNotice}</span>
-            <button type="button" onClick={() => setPageNotice('')} aria-label="Dismiss notice" className="shrink-0 rounded-lg px-2 py-0.5 text-xs font-semibold text-amber-900 hover:bg-amber-100">Dismiss</button>
+            <button type="button" onClick={() => setPageNotice('')} aria-label="Dismiss notice" className="min-h-11 min-w-11 inline-flex shrink-0 items-center justify-center rounded-lg px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100">Dismiss</button>
           </div>
         )}
 

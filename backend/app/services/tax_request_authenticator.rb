@@ -197,7 +197,7 @@ class TaxRequestAuthenticator
       return resolved if resolved.is_a?(AuthResult)
 
       user = resolved
-      user.with_authorized_staff_role(verification.tax_role)
+      # resolve_payroll_user already enforces user.role == verification.tax_role.
 
       AuthResult.new(
         authenticated: true,
@@ -227,6 +227,10 @@ class TaxRequestAuthenticator
         return failure(:forbidden, "tax_staff_link_mismatch", "Payroll staff identity does not match the linked Cornerstone Tax account.")
       end
 
+      if user.payroll_grant_unlinked?(verification.grant_id)
+        return failure(:forbidden, "tax_grant_revoked", PayrollStaffAuthClient::DENIAL_MESSAGES.fetch("tax_grant_revoked"))
+      end
+
       if user.terminated?
         return failure(:forbidden, "account_terminated", "This account has been terminated. Contact an administrator if you believe this is a mistake.")
       end
@@ -243,17 +247,48 @@ class TaxRequestAuthenticator
         )
       end
 
-      user
+      sync_verified_payroll_grant_id(user, verification)
+    end
+
+    def sync_verified_payroll_grant_id(user, verification)
+      return user if verification.grant_id.blank? || user.payroll_grant_id == verification.grant_id
+
+      user.with_lock(User::ROW_MUTEX) do
+        if user.terminated?
+          return failure(:forbidden, "account_terminated", "This account has been terminated. Contact an administrator if you believe this is a mistake.")
+        end
+
+        unless user.staff_role?
+          return failure(:forbidden, "tax_staff_role_required", "Shared staff access is only permitted for staff accounts.")
+        end
+
+        unless user.role == verification.tax_role
+          return failure(
+            :forbidden,
+            "tax_role_mismatch",
+            "Your Cornerstone Payroll staff grant role does not match your Cornerstone Tax role. Contact an administrator."
+          )
+        end
+
+        if user.payroll_grant_unlinked?(verification.grant_id)
+          return failure(:forbidden, "tax_grant_revoked", PayrollStaffAuthClient::DENIAL_MESSAGES.fetch("tax_grant_revoked"))
+        end
+
+        user.update!(payroll_grant_id: verification.grant_id) if user.payroll_grant_id != verification.grant_id
+        user
+      end
+    rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
+      failure(:forbidden, "tax_staff_link_mismatch", "Payroll staff identity does not match the linked Cornerstone Tax account.")
     end
 
     def bind_first_time_payroll_staff(verification)
-      if verification.tax_user_id.blank?
+      if verification.tax_user_id.blank? || verification.payroll_user_id.blank?
         return failure(:forbidden, "tax_staff_link_missing", "Your Payroll account is not linked to a Cornerstone Tax staff account.")
       end
 
       candidate = nil
       User.transaction do
-        candidate = User.lock("FOR UPDATE").find_by(id: verification.tax_user_id)
+        candidate = User.lock(User::ROW_MUTEX).find_by(id: verification.tax_user_id)
 
         if candidate.nil?
           return failure(:forbidden, "tax_staff_link_missing", "Your Payroll account is not linked to a Cornerstone Tax staff account.")
@@ -271,12 +306,24 @@ class TaxRequestAuthenticator
           return failure(:forbidden, "tax_staff_link_missing", "Your Payroll account is not linked to a Cornerstone Tax staff account.")
         end
 
+        if candidate.payroll_grant_unlinked?(verification.grant_id)
+          return failure(:forbidden, "tax_grant_revoked", PayrollStaffAuthClient::DENIAL_MESSAGES.fetch("tax_grant_revoked"))
+        end
+
+        if verification.grant_id.blank?
+          if candidate.last_unlinked_payroll_user_id.present? || candidate.unlinked_payroll_grant_ids.any?
+            return failure(:forbidden, "tax_grant_revoked", PayrollStaffAuthClient::DENIAL_MESSAGES.fetch("tax_grant_revoked"))
+          end
+
+          return failure(:forbidden, "tax_grant_missing", PayrollStaffAuthClient::DENIAL_MESSAGES.fetch("tax_grant_missing"))
+        end
+
         if candidate.has_payroll_shared_identity?
           identity_matches =
             candidate.payroll_clerk_id == verification.clerk_id &&
             candidate.payroll_issuer == verification.issuer &&
             (candidate.payroll_user_id.nil? ||
-              (verification.payroll_user_id.present? && candidate.payroll_user_id.to_i == verification.payroll_user_id.to_i))
+              candidate.payroll_user_id.to_i == verification.payroll_user_id.to_i)
 
           unless identity_matches
             return failure(:forbidden, "tax_staff_link_mismatch", "Payroll staff identity does not match the linked Cornerstone Tax account.")
@@ -290,6 +337,7 @@ class TaxRequestAuthenticator
             )
           end
 
+          candidate.update!(payroll_grant_id: verification.grant_id) if candidate.payroll_grant_id != verification.grant_id
           return candidate
         end
 
@@ -305,6 +353,7 @@ class TaxRequestAuthenticator
           payroll_clerk_id: verification.clerk_id,
           payroll_issuer: verification.issuer,
           payroll_user_id: verification.payroll_user_id,
+          payroll_grant_id: verification.grant_id,
           shared_staff_login_migrated_at: Time.current
         )
 
@@ -313,15 +362,11 @@ class TaxRequestAuthenticator
           action: "updated",
           user: candidate,
           changes_made: {
-            "payroll_identity_binding" => {
-              from: nil,
-              to: {
-                payroll_clerk_id: verification.clerk_id,
-                payroll_issuer: verification.issuer,
-                payroll_user_id: verification.payroll_user_id,
-                tax_role: verification.tax_role
-              }
-            }
+            "payroll_clerk_id" => { from: nil, to: verification.clerk_id },
+            "payroll_issuer" => { from: nil, to: verification.issuer },
+            "payroll_user_id" => { from: nil, to: verification.payroll_user_id },
+            "payroll_grant_id" => { from: nil, to: verification.grant_id },
+            "tax_role" => { from: nil, to: verification.tax_role }
           },
           metadata: "Bound first-time shared Payroll staff identity via verified grant"
         )
