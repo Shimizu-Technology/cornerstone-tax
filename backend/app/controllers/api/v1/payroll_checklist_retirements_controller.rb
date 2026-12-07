@@ -4,6 +4,7 @@ module Api
   module V1
     class PayrollChecklistRetirementsController < BaseController
       before_action :set_no_store_cache_headers, only: [ :show, :create ]
+      before_action :require_feature_enabled!
       before_action :authenticate_user!
       before_action :require_staff!
       before_action :require_admin!, only: [ :create ]
@@ -50,6 +51,14 @@ module Api
       end
 
       private
+
+      # Default-off (PAYROLL_CHECKLIST_RETIREMENT_ENABLED): behaves like the route does not exist.
+      def require_feature_enabled!
+        return if ClientPayrollChecklistRetirement.feature_enabled?
+
+        response.headers["Cache-Control"] = "no-store"
+        render json: { error: "Payroll checklist retirement is disabled.", code: "feature_disabled" }, status: :not_found
+      end
 
       def set_no_store_cache_headers
         response.headers["Cache-Control"] = "no-store"

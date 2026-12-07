@@ -413,8 +413,13 @@ export default function OperationsPage() {
   }
 
   const rows = useMemo(() => board?.rows || [], [board])
-  const retiredClients = useMemo(() => board?.retired_clients || [], [board])
-  const handoffSummary = board?.handoff_summary
+  // Rollout gate (PAYROLL_CHECKLIST_RETIREMENT_ENABLED): fail closed while loading or when unknown.
+  const retirementEnabled = board?.payroll_checklist_retirement_enabled === true
+  const retiredClients = useMemo(
+    () => (retirementEnabled ? board?.retired_clients || [] : []),
+    [board, retirementEnabled]
+  )
+  const handoffSummary = retirementEnabled ? board?.handoff_summary : undefined
   const drawerReadOnly = Boolean(periodDetail?.read_only || selectedCell?.readOnly)
   const drawerRetirement = periodDetail?.retirement || null
   const summaryBoardUrl = getSafeExternalUrl(handoffSummary?.payroll_run_board_url)
@@ -427,7 +432,9 @@ export default function OperationsPage() {
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-primary-dark tracking-tight">Payroll Checklist Board</h1>
           <p className="text-text-muted mt-1">
-            Active rows track clients pending C-03 Payroll Run Board cutover. Moved clients stay below as read-only history, while non-payroll operations and Daily Tasks stay active in Tax.
+            {retirementEnabled
+              ? 'Active rows track clients pending C-03 Payroll Run Board cutover. Moved clients stay below as read-only history, while non-payroll operations and Daily Tasks stay active in Tax.'
+              : 'Rows are clients, columns are payroll periods. Click any cell to check off steps.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -569,7 +576,7 @@ export default function OperationsPage() {
                   <td className="p-3 font-medium text-primary-dark sticky left-0 bg-white z-10 align-top">
                     <div className="space-y-1.5">
                       <div>{row.client_name}</div>
-                      {currentUser?.is_admin && (
+                      {retirementEnabled && currentUser?.is_admin && (
                         <button
                           type="button"
                           onClick={() => setRetiringClient({ id: row.client_id, name: row.client_name })}
@@ -990,7 +997,7 @@ export default function OperationsPage() {
         </div>
       )}
 
-      {retiringClient && (
+      {retirementEnabled && retiringClient && (
         <PayrollChecklistRetirementModal
           clientId={retiringClient.id}
           clientName={retiringClient.name}

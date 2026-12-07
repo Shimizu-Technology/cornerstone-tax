@@ -426,6 +426,7 @@ export interface ClientDetailResponse {
     has_portal_access: boolean;
     portal_invite_pending: boolean;
     payroll_checklist_retirement?: PayrollChecklistRetirementSummary | null;
+    payroll_checklist_retirement_enabled?: boolean;
     intake_reviews?: ClientIntakeReview[];
     service_types: ClientServiceType[];
     contacts: ClientContact[];
@@ -1787,6 +1788,7 @@ export interface PayrollChecklistBoardResponse {
     client_name: string;
     cells: PayrollChecklistPeriodCell[];
   }>;
+  payroll_checklist_retirement_enabled?: boolean;
   retired_clients?: PayrollChecklistRetiredClientEntry[];
   handoff_summary?: PayrollChecklistHandoffSummary;
 }

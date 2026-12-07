@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require_relative "../../../support/env_helpers"
 
 RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
+  include EnvHelpers
+
   def auth_headers_for(user, extra = {})
     {
       "Authorization" => "Bearer test-token-#{user.id}",
@@ -19,12 +22,13 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
     )
   end
 
+  # The rollout gate is default-off; the ON-state specs enable it explicitly and the
+  # "feature gate OFF" group below overrides it per example.
   around do |example|
-    original = ENV["PAYROLL_APP_BASE_URL"]
-    ENV["PAYROLL_APP_BASE_URL"] = "https://payroll.cornerstone.example"
-    example.run
-  ensure
-    original.nil? ? ENV.delete("PAYROLL_APP_BASE_URL") : ENV["PAYROLL_APP_BASE_URL"] = original
+    with_env(
+      "PAYROLL_APP_BASE_URL" => "https://payroll.cornerstone.example",
+      "PAYROLL_CHECKLIST_RETIREMENT_ENABLED" => "true"
+    ) { example.run }
   end
 
   let!(:admin) do
@@ -603,6 +607,149 @@ RSpec.describe "Api::V1 Payroll Checklist Retirement (#862)", type: :request do
       post "/api/v1/daily_tasks/#{daily_task_id}/complete", headers: auth_headers_for(employee)
       expect(response).to have_http_status(:ok)
       expect(JSON.parse(response.body).dig("daily_task", "status")).to eq("done")
+    end
+  end
+
+  describe "feature gate PAYROLL_CHECKLIST_RETIREMENT_ENABLED OFF (default)" do
+    def retirement_state_snapshot
+      {
+        retirements: ClientPayrollChecklistRetirement.count,
+        audit_logs: AuditLog.count,
+        cycles: OperationCycle.order(:id).pluck(:id, :status, :updated_at),
+        tasks: OperationTask.order(:id).pluck(:id, :status, :updated_at),
+        assignments: ClientOperationAssignment.order(:id).pluck(:id, :assignment_status, :updated_at)
+      }
+    end
+
+    def retirement_payload
+      {
+        retirement: {
+          c03_verified_at: Time.current.iso8601,
+          c03_verified_by: "Dafne Admin",
+          c03_verification_reference: "C03-VERIFIED-HARBOR-88",
+          payroll_company_id: "88",
+          idempotency_key: "retire-while-disabled",
+          step_dispositions: open_payroll_cycle.operation_tasks.ordered.map do |task|
+            { operation_task_id: task.id, disposition: "transferred_to_c03", owner: "Dafne Admin", proof: "C-03 #88" }
+          end
+        }
+      }.to_json
+    end
+
+    [ nil, "", "false", "0", "FALSE", "yes", "1" ].each do |flag_value|
+      it "rejects GET and POST with 404 feature_disabled and mutates nothing when the flag is #{flag_value.inspect}" do
+        with_env("PAYROLL_CHECKLIST_RETIREMENT_ENABLED" => flag_value) do
+          stub_clerk_for(admin)
+          before_state = retirement_state_snapshot
+
+          get "/api/v1/clients/#{live_ready_client.id}/payroll_checklist_retirement", headers: auth_headers_for(admin)
+          expect(response).to have_http_status(:not_found)
+          expect(response.headers["Cache-Control"]).to include("no-store")
+          expect(JSON.parse(response.body)).to eq(
+            "error" => "Payroll checklist retirement is disabled.",
+            "code" => "feature_disabled"
+          )
+
+          post "/api/v1/clients/#{live_ready_client.id}/payroll_checklist_retirement",
+               params: retirement_payload,
+               headers: auth_headers_for(admin)
+          expect(response).to have_http_status(:not_found)
+          expect(response.headers["Cache-Control"]).to include("no-store")
+          expect(JSON.parse(response.body)["code"]).to eq("feature_disabled")
+
+          expect(retirement_state_snapshot).to eq(before_state)
+        end
+      end
+    end
+
+    it "rejects unauthenticated and non-admin callers identically, without revealing anything" do
+      with_env("PAYROLL_CHECKLIST_RETIREMENT_ENABLED" => nil) do
+        get "/api/v1/clients/#{live_ready_client.id}/payroll_checklist_retirement"
+        expect(response).to have_http_status(:not_found)
+        expect(JSON.parse(response.body)["code"]).to eq("feature_disabled")
+
+        stub_clerk_for(employee)
+        post "/api/v1/clients/#{live_ready_client.id}/payroll_checklist_retirement",
+             params: retirement_payload,
+             headers: auth_headers_for(employee)
+        expect(response).to have_http_status(:not_found)
+        expect(JSON.parse(response.body)["code"]).to eq("feature_disabled")
+        expect(ClientPayrollChecklistRetirement.count).to eq(0)
+      end
+    end
+
+    it "treats surrounding whitespace and mixed case of \"true\" as enabled (same parsing as PR #82)" do
+      with_env("PAYROLL_CHECKLIST_RETIREMENT_ENABLED" => " True ") do
+        stub_clerk_for(admin)
+        get "/api/v1/clients/#{live_ready_client.id}/payroll_checklist_retirement", headers: auth_headers_for(admin)
+        expect(response).to have_http_status(:ok)
+      end
+    end
+
+    it "keeps the operations, checklist board, client, and assignment endpoints working and reports the feature as disabled" do
+      with_env("PAYROLL_CHECKLIST_RETIREMENT_ENABLED" => nil) do
+        stub_clerk_for(admin)
+        start_date = Date.current.beginning_of_month
+        end_date = Date.current.end_of_month
+
+        get "/api/v1/payroll_checklists/board",
+            params: { start: start_date.iso8601, end: end_date.iso8601 },
+            headers: auth_headers_for(admin)
+        expect(response).to have_http_status(:ok)
+        board = JSON.parse(response.body)
+        expect(board["payroll_checklist_retirement_enabled"]).to eq(false)
+        expect(board["rows"].map { |row| row["client_id"] }).to include(live_ready_client.id)
+
+        get "/api/v1/clients/#{live_ready_client.id}", headers: auth_headers_for(admin)
+        expect(response).to have_http_status(:ok)
+        expect(JSON.parse(response.body).dig("client", "payroll_checklist_retirement_enabled")).to eq(false)
+
+        get "/api/v1/clients/#{live_ready_client.id}/operation_assignments", headers: auth_headers_for(admin)
+        expect(response).to have_http_status(:ok)
+
+        get "/api/v1/clients/#{live_ready_client.id}/operation_cycles", headers: auth_headers_for(admin)
+        expect(response).to have_http_status(:ok)
+
+        open_task = open_payroll_cycle.operation_tasks.ordered.first
+        post "/api/v1/operation_tasks/#{open_task.id}/complete",
+             params: {}.to_json,
+             headers: auth_headers_for(admin)
+        expect(response).to have_http_status(:ok)
+        expect(open_task.reload.status).to eq("done")
+
+        post "/api/v1/clients/#{live_ready_client.id}/operation_assignments",
+             params: { assignment: { operation_template_id: alt_payroll_template.id } }.to_json,
+             headers: auth_headers_for(admin)
+        expect(response).to have_http_status(:created)
+      end
+    end
+
+    it "reports the feature as enabled on the board and client payloads when the flag is true" do
+      stub_clerk_for(admin)
+      get "/api/v1/payroll_checklists/board", headers: auth_headers_for(admin)
+      expect(JSON.parse(response.body)["payroll_checklist_retirement_enabled"]).to eq(true)
+
+      get "/api/v1/clients/#{live_ready_client.id}", headers: auth_headers_for(admin)
+      expect(JSON.parse(response.body).dig("client", "payroll_checklist_retirement_enabled")).to eq(true)
+    end
+
+    it "keeps the backend write fences for an already-retired client even while the flag is OFF" do
+      retire_live_ready_client!
+      expect(response).to have_http_status(:created)
+
+      with_env("PAYROLL_CHECKLIST_RETIREMENT_ENABLED" => nil) do
+        stub_clerk_for(admin)
+        next_start = Date.current.beginning_of_month + 14.days
+        post "/api/v1/clients/#{live_ready_client.id}/operation_cycles/generate",
+             params: {
+               operation_template_id: payroll_template.id,
+               period_start: next_start.iso8601,
+               period_end: (next_start + 13.days).iso8601
+             }.to_json,
+             headers: auth_headers_for(admin)
+        expect(response).to have_http_status(:conflict)
+        expect(JSON.parse(response.body)["code"]).to eq("payroll_checklist_retired")
+      end
     end
   end
 end

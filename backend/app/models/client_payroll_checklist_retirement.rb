@@ -57,6 +57,13 @@ class ClientPayrollChecklistRetirement < ApplicationRecord
     }
   }.freeze
 
+  # Default-off rollout gate. Only the retirement UI and the retirement endpoints
+  # (PayrollChecklistRetirementsController) depend on it; the write fences for
+  # already-retired clients stay active regardless of the flag.
+  def self.feature_enabled?
+    ENV["PAYROLL_CHECKLIST_RETIREMENT_ENABLED"].to_s.strip.downcase == "true"
+  end
+
   belongs_to :client
   belongs_to :retired_by, class_name: "User", optional: true
 

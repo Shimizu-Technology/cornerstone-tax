@@ -20,6 +20,12 @@ vi.mock('../../lib/api', () => ({
   api: apiMocks,
 }))
 
+vi.mock('../../components/admin/PayrollChecklistRetirementModal', () => ({
+  default: ({ clientName }: { clientName: string }) => (
+    <div role="dialog" aria-label="Retire modal">{clientName}</div>
+  ),
+}))
+
 function renderPage() {
   return render(
     <MemoryRouter>
@@ -52,6 +58,7 @@ describe('OperationsPage', () => {
             label: 'Feb 1–14',
           },
         ],
+        payroll_checklist_retirement_enabled: true,
         rows: [
           {
             client_id: 301,
@@ -179,10 +186,114 @@ describe('OperationsPage', () => {
     expect(screen.getByText(/non-payroll operations and Daily Tasks stay active in Tax/i)).toBeInTheDocument()
   })
 
+  it('lets admins open the retirement modal while the feature is enabled', async () => {
+    renderPage()
+
+    const retireButtons = await screen.findAllByRole('button', { name: 'Retire to Payroll' })
+    expect(retireButtons).toHaveLength(1)
+    expect(screen.queryByRole('dialog', { name: 'Retire modal' })).not.toBeInTheDocument()
+
+    fireEvent.click(retireButtons[0])
+    expect(screen.getByRole('dialog', { name: 'Retire modal' })).toHaveTextContent('Acme Co')
+  })
+
+  describe('while PAYROLL_CHECKLIST_RETIREMENT_ENABLED is OFF', () => {
+    function mockBoardWithFlag(flag: boolean | undefined) {
+      const board = {
+        periods: [{ start: '2026-02-01', end: '2026-02-14', label: 'Feb 1–14' }],
+        rows: [
+          {
+            client_id: 301,
+            client_name: 'Acme Co',
+            cells: [
+              {
+                period_start: '2026-02-01',
+                period_end: '2026-02-14',
+                checklist_period_id: 901,
+                status: 'open',
+                done_count: 1,
+                total_count: 3,
+              },
+            ],
+          },
+        ],
+        // Even if the board payload carried retirement data, a disabled feature must not render it.
+        retired_clients: [
+          {
+            client_id: 401,
+            client_name: 'Harbor Finch LLC',
+            retirement: {
+              id: 77,
+              client_id: 401,
+              retired_at: '2026-12-06T10:00:00Z',
+              retired_by: { id: 1, name: 'Dafne Admin' },
+              c03_verified_at: '2026-12-06T09:30:00Z',
+              c03_verified_by: 'Dafne Admin',
+              c03_verification_reference: 'C03-HF-LIVE-88',
+              payroll_company_id: '88',
+              payroll_run_board_url: 'https://payroll.cornerstone.example/app/client-inbox?client=88',
+              payroll_run_board_label: 'Cornerstone Payroll → Client Inbox → Payroll Run Board',
+              notes: null,
+              open_cycles_disposition: [],
+              open_cycles_accounted_count: 0,
+              transferred_steps_count: 0,
+              completed_at_handoff_steps_count: 0,
+            },
+            historical_periods_count: 0,
+            historical_periods: [],
+          },
+        ],
+        handoff_summary: {
+          pending_count: 1,
+          retired_count: 1,
+          payroll_run_board_url: 'https://payroll.cornerstone.example/app/client-inbox',
+          payroll_run_board_label: 'Cornerstone Payroll → Client Inbox → Payroll Run Board',
+        },
+        ...(flag === undefined ? {} : { payroll_checklist_retirement_enabled: flag }),
+      }
+      apiMocks.getPayrollChecklistBoard.mockResolvedValue({ data: board })
+    }
+
+    it.each([
+      ['false', false],
+      ['missing (unknown)', undefined],
+    ])('renders no retire button, modal, moved-clients section, or handoff chrome when the flag is %s', async (_label, flag) => {
+      mockBoardWithFlag(flag)
+      renderPage()
+
+      await waitFor(() => {
+        expect(screen.getByText('Acme Co')).toBeInTheDocument()
+      })
+
+      expect(screen.queryByRole('button', { name: 'Retire to Payroll' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('dialog', { name: 'Retire modal' })).not.toBeInTheDocument()
+      expect(screen.queryByText('Harbor Finch LLC')).not.toBeInTheDocument()
+      expect(screen.queryByText(/Moved to Payroll Run Board/i)).not.toBeInTheDocument()
+      expect(screen.queryByText(/pending in Tax/i)).not.toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: /Open Payroll Run Board/i })).not.toBeInTheDocument()
+      expect(screen.getByText('Rows are clients, columns are payroll periods. Click any cell to check off steps.')).toBeInTheDocument()
+      // The board itself stays fully usable
+      expect(screen.getByText('1/3')).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: /Daily Task Board/i })).toHaveAttribute('href', '/admin/tasks')
+    })
+
+    it('fails closed (no retire button) while the board is still loading', async () => {
+      apiMocks.getPayrollChecklistBoard.mockReturnValue(new Promise(() => {}))
+      renderPage()
+
+      await waitFor(() => {
+        expect(apiMocks.getCurrentUser).toHaveBeenCalled()
+      })
+      expect(screen.queryByRole('button', { name: 'Retire to Payroll' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('dialog', { name: 'Retire modal' })).not.toBeInTheDocument()
+    })
+  })
+
   it('rejects unsafe javascript: URLs and renders non-link fallback text', async () => {
     apiMocks.getPayrollChecklistBoard.mockResolvedValueOnce({
       data: {
         periods: [{ start: '2026-02-01', end: '2026-02-14', label: 'Feb 1–14' }],
+        payroll_checklist_retirement_enabled: true,
         rows: [],
         retired_clients: [
           {

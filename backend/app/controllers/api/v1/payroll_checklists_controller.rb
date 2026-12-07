@@ -49,6 +49,7 @@ module Api
           return render json: {
             periods: serialized_periods,
             rows: [],
+            payroll_checklist_retirement_enabled: ClientPayrollChecklistRetirement.feature_enabled?,
             retired_clients: retired_clients,
             handoff_summary: handoff_summary(pending_count: 0, retired_count: retired_clients.size)
           }
@@ -104,6 +105,7 @@ module Api
         render json: {
           periods: serialized_periods,
           rows: rows,
+          payroll_checklist_retirement_enabled: ClientPayrollChecklistRetirement.feature_enabled?,
           retired_clients: retired_clients,
           handoff_summary: handoff_summary(pending_count: rows.size, retired_count: retired_clients.size)
         }

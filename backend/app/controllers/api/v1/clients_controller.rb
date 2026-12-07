@@ -404,6 +404,7 @@ module Api
           has_portal_access: client.user&.portal_active? || false,
           portal_invite_pending: client.user&.portal_invite_pending? || false,
           payroll_checklist_retirement: client.payroll_checklist_retirement&.as_summary_json,
+          payroll_checklist_retirement_enabled: ClientPayrollChecklistRetirement.feature_enabled?,
           intake_reviews: pending_intake_reviews(client),
           service_types: client.service_types.map do |st|
             { id: st.id, name: st.name, color: st.color, description: st.description }

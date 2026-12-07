@@ -102,6 +102,7 @@ interface ClientDetail {
   has_portal_access: boolean
   portal_invite_pending: boolean
   payroll_checklist_retirement?: PayrollChecklistRetirementSummary | null
+  payroll_checklist_retirement_enabled?: boolean
   intake_reviews?: ClientIntakeReview[]
   service_types: ClientServiceType[]
   contacts: ClientContact[]
@@ -770,6 +771,8 @@ export default function ClientDetailPage() {
 
   const latestReturn = client.tax_returns[0]
   const payrollRetirement = client.payroll_checklist_retirement || null
+  // Rollout gate (PAYROLL_CHECKLIST_RETIREMENT_ENABLED): fail closed when the API does not say "true".
+  const retirementEnabled = client.payroll_checklist_retirement_enabled === true
   const safePayrollBoardUrl = getSafeExternalUrl(payrollRetirement?.payroll_run_board_url)
   const safeConflictBoardUrl = getSafeExternalUrl(retiredConflictBanner?.boardUrl)
   const activeCycle = operationCycles.find(c => c.status === 'active') || null
@@ -1181,7 +1184,7 @@ export default function ClientDetailPage() {
                         Active Period: {activeCycle.cycle_label}
                       </span>
                     )}
-                    {currentUser?.is_admin && hasPayrollChecklistData && (
+                    {retirementEnabled && currentUser?.is_admin && hasPayrollChecklistData && (
                       <button
                         type="button"
                         onClick={() => setShowRetirePayrollModal(true)}
@@ -2189,7 +2192,7 @@ export default function ClientDetailPage() {
         </div>
       )}
 
-      {showRetirePayrollModal && (
+      {retirementEnabled && showRetirePayrollModal && (
         <PayrollChecklistRetirementModal
           clientId={client.id}
           clientName={client.business_name || client.full_name}

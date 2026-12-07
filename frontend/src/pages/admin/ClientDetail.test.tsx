@@ -71,6 +71,7 @@ function buildClient(overrides: Record<string, unknown> = {}) {
     has_portal_access: false,
     portal_invite_pending: false,
     payroll_checklist_retirement: null,
+    payroll_checklist_retirement_enabled: true,
     intake_reviews: [],
     service_types: [],
     contacts: [],
@@ -333,6 +334,32 @@ describe('ClientDetailPage payroll checklist retirement', () => {
     })
 
     expect(screen.queryByText('Payroll Checklist Retired')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['false', { payroll_checklist_retirement_enabled: false }],
+    ['missing (unknown)', { payroll_checklist_retirement_enabled: undefined }],
+  ])('renders neither the Retire button nor the modal when the feature flag is %s', async (_label, overrides) => {
+    apiMocks.getClient.mockResolvedValue({ data: { client: buildClient(overrides) } })
+
+    renderClientDetail()
+
+    await waitFor(() => {
+      expect(screen.getByRole('link', { name: 'Open Payroll Checklist Board' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Edit Applicable Steps' })).toBeInTheDocument()
+    })
+
+    expect(screen.queryByRole('button', { name: 'Retire Payroll Checklist' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Retire modal' })).not.toBeInTheDocument()
+  })
+
+  it('opens the retirement modal for admins when the feature flag is enabled', async () => {
+    renderClientDetail()
+
+    const retireButton = await screen.findByRole('button', { name: 'Retire Payroll Checklist' })
+    expect(screen.queryByRole('dialog', { name: 'Retire modal' })).not.toBeInTheDocument()
+    fireEvent.click(retireButton)
+    expect(screen.getByRole('dialog', { name: 'Retire modal' })).toBeInTheDocument()
   })
 
   it('reloads client state and shows Payroll Run Board pointer banner on stale-tab 409 payroll_checklist_retired', async () => {
