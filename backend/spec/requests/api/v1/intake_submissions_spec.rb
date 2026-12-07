@@ -109,6 +109,10 @@ RSpec.describe "Api::V1::IntakeSubmissions", type: :request do
       expect(existing_client.dependents.pluck(:name)).to eq([ "Submitted Kid" ])
       expect(intake_return.reload.client).to eq(existing_client)
       expect(intake_client.reload).to be_archived
+      # The approved merge is recorded so Payroll's client choices follow it.
+      expect(intake_client.status_events.sole).to have_attributes(
+        kind: "merged", merged_into_client: existing_client, actor_user_id: staff_user.id
+      )
       expect(submission.reload).to have_attributes(
         status: "linked",
         client: existing_client,

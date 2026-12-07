@@ -29,6 +29,7 @@ class Client < ApplicationRecord
   has_many :operation_cycles, dependent: :destroy
   has_many :operation_tasks, dependent: :destroy
   has_many :daily_tasks, dependent: :nullify
+  has_many :status_events, class_name: "ClientStatusEvent", dependent: :restrict_with_error
   has_one :payroll_checklist_retirement,
           class_name: "ClientPayrollChecklistRetirement",
           dependent: :restrict_with_error
@@ -67,13 +68,28 @@ class Client < ApplicationRecord
     return internal if internal
 
     existing = where(business_name: INTERNAL_NAME).order(:id).first
-    return existing.tap { |client| client.update_columns(system_kind: "internal", archived_at: nil) } if existing
+    return existing.tap { |client| client.reactivate_as_internal! } if existing
 
     create!(first_name: "Internal", last_name: "Cornerstone", business_name: INTERNAL_NAME,
             client_type: "business", has_tax_returns: false, is_new_client: false,
             notification_preference: "none", system_kind: "internal")
   rescue ActiveRecord::RecordNotUnique
     internal
+  end
+
+  # Adopts a client that already has the internal name as the internal client.
+  # If it was archived, the history records it coming back so Payroll's list
+  # doesn't keep showing it as archived.
+  def reactivate_as_internal!
+    transaction do
+      lock!
+      was_archived = archived?
+      update_columns(system_kind: "internal", archived_at: nil)
+      next unless was_archived
+
+      now = Time.current
+      status_events.create!(kind: "unarchived", effective_at: now, created_at: now)
+    end
   end
 
   def system?
@@ -88,12 +104,42 @@ class Client < ApplicationRecord
     archived_at.present?
   end
 
-  def archive!
-    update!(archived_at: Time.current)
+  # Archiving, unarchiving and merging also append to the status history
+  # Payroll reads (ClientStatusEvent), in the same transaction. A merge
+  # archives the client and records the client it was merged into. The row is
+  # locked first so two staff acting at once can't both write an event, and a
+  # repeat is a no-op: re-archiving never moves the archive date or erases a
+  # merge. Returns true when something changed, false when it was already so.
+  def archive!(merged_into: nil, actor: nil)
+    transaction do
+      lock!
+      now = Time.current
+      if archived?
+        # Already archived: the only thing still worth recording is that it was
+        # merged into another client, and only when no merge is on record yet.
+        next false unless merged_into && status_events.chronological.last&.kind != "merged"
+
+        status_events.create!(kind: "merged", effective_at: now, merged_into_client: merged_into,
+                              actor_user: actor, created_at: now)
+      else
+        update!(archived_at: now)
+        status_events.create!(kind: merged_into ? "merged" : "archived", effective_at: now,
+                              merged_into_client: merged_into, actor_user: actor, created_at: now)
+      end
+      true
+    end
   end
 
-  def unarchive!
-    update!(archived_at: nil)
+  def unarchive!(actor: nil)
+    transaction do
+      lock!
+      next false unless archived?
+
+      now = Time.current
+      update!(archived_at: nil)
+      status_events.create!(kind: "unarchived", effective_at: now, actor_user: actor, created_at: now)
+      true
+    end
   end
 
   def payroll_checklist_retired?

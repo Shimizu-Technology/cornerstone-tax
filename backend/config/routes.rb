@@ -170,6 +170,9 @@ Rails.application.routes.draw do
         end
       end
 
+      # Where Notice Response routes employer payroll notices (staff only)
+      get "payroll_notice_destination", to: "payroll_notice_destinations#show"
+
       # Payroll checklist facade endpoints
       get "payroll_checklists/board", to: "payroll_checklists#board"
       resources :payroll_checklists, only: [] do
@@ -193,6 +196,7 @@ Rails.application.routes.draw do
       namespace :payroll do
         resource :time_summary, only: [ :show ], controller: :time_summaries
         resource :work_hours, only: [ :show ], controller: :work_hours
+        resource :work_choices, only: [ :show ], controller: :work_choices
       end
 
       # Admin-only routes

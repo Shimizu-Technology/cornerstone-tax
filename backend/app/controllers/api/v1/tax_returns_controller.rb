@@ -55,12 +55,12 @@ module Api
           returns = returns.where(portal_visible: ActiveModel::Type::Boolean.new.cast(params[:portal_visible]))
         end
 
-        # Search by client name
+        # Search by client name or form/notice (e.g. a cross-referenced notice number)
         if params[:search].present?
           search_term = "%#{params[:search].downcase}%"
           returns = returns.joins(:client).where(
-            "LOWER(clients.first_name) LIKE ? OR LOWER(clients.last_name) LIKE ? OR LOWER(clients.email) LIKE ? OR LOWER(clients.business_name) LIKE ?",
-            search_term, search_term, search_term, search_term
+            "LOWER(clients.first_name) LIKE ? OR LOWER(clients.last_name) LIKE ? OR LOWER(clients.email) LIKE ? OR LOWER(clients.business_name) LIKE ? OR tax_returns.form_type ILIKE ?",
+            search_term, search_term, search_term, search_term, search_term
           )
         end
 

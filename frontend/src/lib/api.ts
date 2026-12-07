@@ -1777,6 +1777,11 @@ export interface PayrollChecklistPeriodCell {
   status: 'open' | 'completed';
 }
 
+export interface PayrollNoticeDestination {
+  enabled: boolean;
+  url: string | null;
+}
+
 export interface PayrollChecklistBoardResponse {
   periods: Array<{
     start: string;
@@ -2174,6 +2179,10 @@ export const api = {
 
   getOperationCycle: (cycleId: number) =>
     fetchApi<{ operation_cycle: OperationCycle }>(`/api/v1/operation_cycles/${cycleId}`),
+
+  // Where Notice Response sends employer payroll notices (Payroll Agency Notices)
+  getPayrollNoticeDestination: () =>
+    fetchApi<PayrollNoticeDestination>('/api/v1/payroll_notice_destination'),
 
   // Payroll Checklist Board (facade API)
   getPayrollChecklistBoard: (params?: { start?: string; end?: string }) => {
