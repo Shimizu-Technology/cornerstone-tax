@@ -8,6 +8,8 @@ import {
   clearSafeStaffReturnUrl,
   isSharedStaffLoginFlagEnabled,
   readSafeStaffReturnUrl,
+  resolveClientHomeUrl,
+  resolveClientPortalUrl,
   resolveSafeStaffReturnUrl,
   saveSafeStaffReturnUrl,
 } from '../../lib/authConfiguration'
@@ -85,7 +87,7 @@ export default function StaffSignIn() {
             The shared Cornerstone Payroll staff entrance requires the Payroll Clerk publishable key to be configured for this deployment.
           </p>
           <a
-            href="/"
+            href={resolveClientHomeUrl('/')}
             className="mt-6 inline-flex items-center justify-center min-h-11 rounded-lg bg-white px-5 py-2.5 text-sm font-medium text-slate-950 hover:bg-slate-200 transition-colors"
           >
             Return to Home
@@ -127,7 +129,7 @@ export default function StaffSignIn() {
         <h1 className="text-2xl font-bold text-gray-900">Sign in with your Cornerstone Payroll account</h1>
         <p className="mt-2 text-sm text-gray-600">
           Authorized staff only. Clients should continue using the{' '}
-          <a href="/portal" className="inline-flex items-center min-h-11 text-primary font-medium hover:underline">
+          <a href={resolveClientPortalUrl()} className="inline-flex items-center min-h-11 text-primary font-medium hover:underline">
             Client Portal
           </a>
           .

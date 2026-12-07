@@ -10,6 +10,7 @@ import {
 } from '@clerk/clerk-react'
 import { api } from '../../lib/api'
 import EntranceAwareLink from '../auth/EntranceAwareLink'
+import { resolveClientHomeUrl } from '../../lib/authConfiguration'
 
 interface NavItem {
   name: string
@@ -251,7 +252,7 @@ function DesktopBackLink({
     <>
       <EntranceAwareLink
         ref={anchorRef}
-        to="/"
+        to={resolveClientHomeUrl('/')}
         fullReload={reloadOnExit}
         aria-label={collapsed ? 'Back to Website' : undefined}
         onMouseEnter={() => setTooltipVisible(true)}
@@ -391,7 +392,7 @@ export default function AdminLayout() {
         }`}
       >
         <div className="flex items-center justify-between h-16 px-4 border-b border-secondary-dark">
-          <EntranceAwareLink to="/" fullReload={reloadOnExitToPublic} className="flex items-center">
+          <EntranceAwareLink to={resolveClientHomeUrl('/')} fullReload={reloadOnExitToPublic} className="flex items-center">
             <img
               src="/logo.jpeg"
               alt="Cornerstone"
@@ -429,7 +430,7 @@ export default function AdminLayout() {
         </nav>
         <div className="absolute bottom-0 left-0 right-0 p-4 border-t border-secondary-dark">
           <EntranceAwareLink
-            to="/"
+            to={resolveClientHomeUrl('/')}
             fullReload={reloadOnExitToPublic}
             className="flex items-center gap-2 text-gray-500 hover:text-primary text-sm font-medium transition-colors"
           >
@@ -446,7 +447,7 @@ export default function AdminLayout() {
         <div className="flex grow flex-col overflow-y-auto overflow-x-hidden border-r border-secondary-dark bg-white pt-4 pb-4">
           <div className="flex h-20 shrink-0 items-center border-b border-secondary-dark px-3">
             <EntranceAwareLink
-              to="/"
+              to={resolveClientHomeUrl('/')}
               fullReload={reloadOnExitToPublic}
               className="flex min-w-0 items-center justify-center"
             >
