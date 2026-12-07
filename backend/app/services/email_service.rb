@@ -24,7 +24,7 @@ class EmailService
         when :portal_invitation
           portal_invitation_html(user: user, sign_up_url: sign_up_url)
         when :shared_staff_invitation
-          shared_staff_invitation_html(user: user, invited_by: invited_by, sign_up_url: sign_up_url)
+          shared_staff_invitation_html(user: user, invited_by: invited_by)
         else
           invitation_html(user: user, invited_by: invited_by, sign_up_url: sign_up_url)
         end
@@ -137,8 +137,8 @@ class EmailService
       HTML
     end
 
-    def shared_staff_invitation_html(user:, invited_by:, sign_up_url:)
-      staff_sign_in_url = "#{sign_up_url.to_s.sub(%r{/+\z}, '')}/staff/sign-in"
+    def shared_staff_invitation_html(user:, invited_by:)
+      staff_sign_in_url = "#{TaxStaffOrigin.staff_frontend_url.to_s.sub(%r{/+\z}, '')}/staff/sign-in"
       <<~HTML
         <!DOCTYPE html>
         <html>

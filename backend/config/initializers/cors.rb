@@ -8,22 +8,25 @@
 Rails.application.config.middleware.insert_before 0, Rack::Cors do
   allow do
     # CST-15: Only allow configured origins; fail-safe in production
-    frontend_url = ENV["FRONTEND_URL"]
-
-    if frontend_url.blank? && !(Rails.env.development? || Rails.env.test?)
+    if ENV["FRONTEND_URL"].blank? && !(Rails.env.development? || Rails.env.test?)
       raise "FRONTEND_URL must be set in non-development environments"
     end
 
-    allowed_origins = [frontend_url || "http://localhost:5173"].compact
+    dev_origins =
+      if Rails.env.development? || Rails.env.test?
+        [ "http://localhost:5173", "http://127.0.0.1:5173" ]
+      else
+        []
+      end
 
-    # Only include dev origins in development/test
-    if Rails.env.development? || Rails.env.test?
-      allowed_origins += ["http://localhost:5173", "http://127.0.0.1:5173"]
+    # FRONTEND_URL, plus the shared staff entrance origins (PAYROLL_STAFF_ALLOWED_ORIGINS)
+    # only while PAYROLL_SHARED_STAFF_LOGIN_ENABLED=true. Resolved per request so the
+    # allow-list always reflects the current environment; flag off == the old behavior.
+    origins do |source, _env|
+      allowed = TaxStaffOrigin.cors_allowed_origins
+      allowed = [ TaxStaffOrigin::DEFAULT_FRONTEND_URL ] if allowed.empty?
+      (allowed + dev_origins).include?(source)
     end
-
-    allowed_origins.uniq!
-
-    origins(*allowed_origins)
 
     resource "*",
       headers: :any,

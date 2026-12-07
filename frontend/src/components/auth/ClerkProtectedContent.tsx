@@ -3,8 +3,10 @@ import { useAuth, useUser, RedirectToSignIn } from '@clerk/clerk-react'
 import { Navigate, useLocation } from 'react-router-dom'
 import { useAuthContext } from '../../contexts/AuthContext'
 import {
-  buildStaffSignInUrl,
   isSharedStaffLoginFlagEnabled,
+  resolveClientHomeUrl,
+  resolveClientPortalUrl,
+  resolveStaffSignInTargetUrl,
 } from '../../lib/authConfiguration'
 import AuthDenialScreen from './AuthDenialScreen'
 
@@ -33,7 +35,7 @@ export default function ClerkProtectedContent({ children, requiredRole }: ClerkP
   const isStaffRoute =
     requiredRole === 'staff' || requiredRole === 'admin' || requiredRole === 'employee'
   const requestedLocation = `${location.pathname}${location.search}${location.hash}`
-  const staffSignInTarget = buildStaffSignInUrl(requestedLocation)
+  const staffSignInTarget = resolveStaffSignInTargetUrl(requestedLocation)
 
   const hasRequiredRole = !requiredRole || (
     requiredRole === 'staff' ? isStaff :
@@ -120,7 +122,7 @@ export default function ClerkProtectedContent({ children, requiredRole }: ClerkP
                 This area is for staff only. Your client portal is right here:
               </p>
               <a
-                href="/portal"
+                href={resolveClientPortalUrl()}
                 className="inline-block px-6 py-2.5 bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors font-medium"
               >
                 Go to My Portal
@@ -142,7 +144,7 @@ export default function ClerkProtectedContent({ children, requiredRole }: ClerkP
                 Signed in as: {clerkUser?.primaryEmailAddress?.emailAddress}
               </p>
               <a
-                href="/"
+                href={resolveClientHomeUrl('/')}
                 className="mt-6 inline-block px-6 py-2 bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors"
               >
                 Return to Home
