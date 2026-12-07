@@ -265,6 +265,21 @@ describe('ClockInOutCard after a move to Payroll', () => {
     for (const button of screen.getAllByRole('button', { name: /^Clock In/ })) expect(button).toBeDisabled()
   })
 
+  it('does not pair the Payroll message with the unscheduled-approval copy on desktop', async () => {
+    apiMock.getClockStatus.mockResolvedValue({ data: { ...clockedIn, clocked_in: false, status: null, entry_id: null, clock_in_at: null, schedule: null, flexible_hours: false, can_clock_in: false, clock_in_blocked_reason: 'no_schedule' } })
+    render(<ClockInOutCard movedToPayroll />)
+
+    expect(await screen.findByText(/clock in from cornerstone payroll/i)).toBeInTheDocument()
+    expect(screen.queryByText(/time will need approval/i)).not.toBeInTheDocument()
+  })
+
+  it('still shows the unscheduled-approval copy before a worker moves', async () => {
+    apiMock.getClockStatus.mockResolvedValue({ data: { ...clockedIn, clocked_in: false, status: null, entry_id: null, clock_in_at: null, schedule: null, flexible_hours: false, can_clock_in: false, clock_in_blocked_reason: 'no_schedule' } })
+    render(<ClockInOutCard />)
+
+    expect((await screen.findAllByText(/time will need approval/i)).length).toBeGreaterThan(0)
+  })
+
   it('still lets an open shift be ended', async () => {
     apiMock.getClockStatus.mockResolvedValue({ data: clockedIn })
     render(<ClockInOutCard movedToPayroll />)

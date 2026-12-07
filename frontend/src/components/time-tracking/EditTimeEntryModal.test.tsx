@@ -357,4 +357,22 @@ describe('EditTimeEntryModal', () => {
     expect(createTimeEntry.mock.calls[0][0]).toMatchObject({ work_date: '2026-05-05', additional_day_log: true, user_id: 1 })
     await waitFor(() => expect(onSaved).toHaveBeenCalled())
   })
+
+  it('shows the moved-to-Payroll refusal as an error, not as a version conflict', async () => {
+    const message = 'This time is on or after the date this person moved to Cornerstone Payroll. Record it in Payroll.'
+    apiMock.updateTimeEntry.mockResolvedValueOnce({ status: 409, code: 'timekeeping_moved_to_payroll', error: message })
+    const onSaved = vi.fn()
+    const onConflict = vi.fn()
+    render(<EditTimeEntryModal isOpen entry={{ ...entry, version: 4, client: { id: 6, name: 'Jose Cruz' } }} clients={[{ id: 6, name: 'Jose Cruz' }]} canDelete onClose={vi.fn()} onSaved={onSaved} onDeleted={vi.fn()} onConflict={onConflict} />)
+
+    fireEvent.change(screen.getByLabelText('Work comments'), { target: { value: 'Payroll run' } })
+    const fetchesBeforeSave = apiMock.getTimeEntry.mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: /update/i }))
+
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    expect(screen.queryByText('This entry was changed elsewhere after you opened it.')).not.toBeInTheDocument()
+    expect(onConflict).not.toHaveBeenCalled()
+    expect(apiMock.getTimeEntry.mock.calls.length).toBe(fetchesBeforeSave)
+    expect(onSaved).not.toHaveBeenCalled()
+  })
 })

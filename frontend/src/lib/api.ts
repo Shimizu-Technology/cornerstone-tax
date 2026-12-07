@@ -1267,7 +1267,7 @@ export interface HoursReportEmployee {
 // Present on a report only when the range includes workers who moved their
 // live time to Payroll (rollout switched on).
 export interface TimekeepingHandoffCoverage {
-  moved_workers: Array<MovedTimekeepingWorker & { covered_until: string; range_includes_payroll_time: boolean }>;
+  moved_workers: Array<MovedTimekeepingWorker & { covered_until: string }>;
   note: string;
 }
 
@@ -1809,6 +1809,8 @@ export interface MovedTimekeepingWorker {
   name: string;
   email: string;
   moved_on: string;
+  // false while moved_on is still a scheduled future date; absent means in effect.
+  in_effect?: boolean;
 }
 
 // GET /api/v1/timekeeping_handoff_status. With the rollout off, enabled is
@@ -1816,6 +1818,8 @@ export interface MovedTimekeepingWorker {
 export interface TimekeepingHandoffStatus {
   enabled: boolean;
   payroll_configured?: boolean;
+  // True once today (Guam) is on or after moved_on. moved_on alone can be a
+  // scheduled future date, which leaves Tax clock-in and Log my day usable.
   current_user_moved: boolean;
   moved_on: string | null;
   moved_workers: MovedTimekeepingWorker[];

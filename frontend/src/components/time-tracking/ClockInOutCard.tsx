@@ -395,7 +395,7 @@ export default function ClockInOutCard({ onStatusChange, movedToPayroll = false 
                   Shift: {status.schedule.start_time} – {status.schedule.end_time} ({status.schedule.hours}h)
                 </span>
               )}
-              {!status?.schedule && !isClockedIn && (
+              {!status?.schedule && !isClockedIn && !movedToPayroll && (
                 status?.flexible_hours
                   ? <span className="text-xs text-text-muted">No shift scheduled — flexible hours, no approval needed</span>
                   : <span className="text-xs text-amber-600">No shift scheduled — time will need approval</span>

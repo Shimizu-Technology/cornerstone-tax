@@ -1,7 +1,7 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import PayrollTimeHandoffNotice, { MovedWorkersAdminNotice } from './PayrollTimeHandoffNotice'
-import { useTimekeepingHandoff } from './useTimekeepingHandoff'
+import { useTimekeepingHandoff, useTimekeepingHandoffState } from './useTimekeepingHandoff'
 import type { TimekeepingHandoffStatus } from '../../lib/api'
 
 const apiMocks = vi.hoisted(() => ({ getTimekeepingHandoffStatus: vi.fn() }))
@@ -67,6 +67,35 @@ describe('PayrollTimeHandoffNotice', () => {
     expect(screen.queryByRole('note')).not.toBeInTheDocument()
   })
 
+  it('gives a worker with a scheduled future move a heads-up, not the moved notice', () => {
+    render(<PayrollTimeHandoffNotice status={{ ...movedWorker, current_user_moved: false, moved_on: '2999-01-05' }} />)
+
+    expect(screen.queryByRole('note', { name: 'Time moved to Payroll' })).not.toBeInTheDocument()
+    const note = screen.getByRole('note', { name: 'Time moving to Payroll' })
+    expect(note).toHaveTextContent(/moves to cornerstone payroll on/i)
+    expect(note).toHaveTextContent(/keep clocking in/i)
+  })
+
+  it('words a scheduled future move for admins as "Moves", not "Moved"', () => {
+    const scheduled: TimekeepingHandoffStatus = {
+      ...adminStatus,
+      moved_workers: [{ user_id: 7, name: 'Maria Cruz', email: 'maria@example.com', moved_on: '2999-01-05', in_effect: false }],
+    }
+    render(<MovedWorkersAdminNotice status={scheduled} />)
+
+    const note = screen.getByRole('note', { name: 'Workers moved to Payroll' })
+    expect(note).toHaveTextContent(/scheduled to move their time to Payroll/)
+    expect(note).toHaveTextContent(/Maria Cruz: Moves to Payroll on/)
+  })
+
+  it('hints to the admin when the Payroll link is not configured', () => {
+    const { rerender } = render(<MovedWorkersAdminNotice status={{ ...adminStatus, payroll_configured: false, routes: null }} />)
+    expect(screen.getByRole('note')).toHaveTextContent(/payroll link is not set up/i)
+
+    rerender(<MovedWorkersAdminNotice status={adminStatus} />)
+    expect(screen.getByRole('note')).not.toHaveTextContent(/payroll link is not set up/i)
+  })
+
   it('shows admins who moved and the Payroll review screens', () => {
     render(<PayrollTimeHandoffNotice status={adminStatus} />)
 
@@ -103,6 +132,16 @@ function HookProbe() {
   return <p>{status ? `enabled:${status.current_user_moved}` : 'off'}</p>
 }
 
+function ReloadProbe() {
+  const { status, reload } = useTimekeepingHandoffState()
+  return (
+    <>
+      <p>{status ? `moved:${status.moved_workers.length}` : 'off'}</p>
+      <button type="button" onClick={() => void reload()}>reload</button>
+    </>
+  )
+}
+
 describe('useTimekeepingHandoff', () => {
   beforeEach(() => vi.clearAllMocks())
 
@@ -123,5 +162,20 @@ describe('useTimekeepingHandoff', () => {
     render(<HookProbe />)
     await waitFor(() => expect(apiMocks.getTimekeepingHandoffStatus).toHaveBeenCalledTimes(2))
     expect(screen.getByText('off')).toBeInTheDocument()
+  })
+
+  it('reloads the status on demand and keeps the last one when a reload fails', async () => {
+    apiMocks.getTimekeepingHandoffStatus.mockResolvedValueOnce({ data: { ...adminStatus, moved_workers: [] } })
+    render(<ReloadProbe />)
+    expect(await screen.findByText('moved:0')).toBeInTheDocument()
+
+    apiMocks.getTimekeepingHandoffStatus.mockResolvedValueOnce({ data: adminStatus })
+    fireEvent.click(screen.getByRole('button', { name: 'reload' }))
+    expect(await screen.findByText('moved:1')).toBeInTheDocument()
+
+    apiMocks.getTimekeepingHandoffStatus.mockRejectedValueOnce(new Error('network'))
+    fireEvent.click(screen.getByRole('button', { name: 'reload' }))
+    await waitFor(() => expect(apiMocks.getTimekeepingHandoffStatus).toHaveBeenCalledTimes(3))
+    expect(screen.getByText('moved:1')).toBeInTheDocument()
   })
 })

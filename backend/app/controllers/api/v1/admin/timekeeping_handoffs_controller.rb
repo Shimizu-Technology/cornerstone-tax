@@ -23,23 +23,22 @@ module Api
         # POST /api/v1/admin/timekeeping_handoffs  { user_id, moved_on, note }
         # Records the handoff, or replaces the existing one for that person.
         def create
-          save_handoff(UserTimekeepingHandoff.find_or_initialize_by(user_id: @target_user.id), status: :created)
+          save_handoff(status: :created, require_existing: false)
         end
 
         # PUT /api/v1/admin/timekeeping_handoffs/:user_id  { moved_on, note }
         def update
-          handoff = UserTimekeepingHandoff.find_by(user_id: @target_user.id)
-          return render json: { error: "No Payroll time handoff is recorded for this person" }, status: :not_found unless handoff
-
-          save_handoff(handoff, status: :ok)
+          save_handoff(status: :ok, require_existing: true)
         end
 
         # DELETE /api/v1/admin/timekeeping_handoffs/:user_id
         def destroy
-          handoff = UserTimekeepingHandoff.includes(:user).find_by(user_id: @target_user.id)
-          return render json: { error: "No Payroll time handoff is recorded for this person" }, status: :not_found unless handoff
+          deleted = UserTimekeepingHandoff.transaction do
+            # Lock the person first so the lookup and delete see one state.
+            @target_user.lock!(User::ROW_MUTEX)
+            handoff = UserTimekeepingHandoff.find_by(user_id: @target_user.id)
+            next false unless handoff
 
-          UserTimekeepingHandoff.transaction do
             summary = handoff.as_summary_json
             handoff.destroy!
             AuditLog.log(
@@ -47,36 +46,53 @@ module Api
               changes_made: { "moved_on" => { from: summary[:moved_on], to: nil } },
               metadata: "Reverted Payroll time handoff for #{@target_user.full_name} (was #{summary[:moved_on]})"
             )
+            true
           end
+          return render json: { error: "No Payroll time handoff is recorded for this person" }, status: :not_found unless deleted
+
           head :no_content
         end
 
         private
 
-        def save_handoff(handoff, status:)
+        NOT_RECORDED_ERROR = "No Payroll time handoff is recorded for this person"
+
+        def save_handoff(status:, require_existing:)
           moved_on = parse_moved_on
           return render json: { error: "moved_on must be a valid date (YYYY-MM-DD)" }, status: :unprocessable_entity unless moved_on
 
-          previous_moved_on = handoff.moved_on&.iso8601
-          new_record = handoff.new_record?
-          handoff.moved_on = moved_on
-          handoff.note = params[:note] if params.key?(:note)
-          handoff.moved_by_user = current_user
-
-          saved = UserTimekeepingHandoff.transaction do
+          handoff = nil
+          outcome = UserTimekeepingHandoff.transaction do
+            # Lock the person first, then read the current handoff under the
+            # lock so previous values and new_record are never stale.
             @target_user.lock!(User::ROW_MUTEX)
-            next false unless handoff.save
+            handoff = UserTimekeepingHandoff.find_by(user_id: @target_user.id)
+            next :not_found if handoff.nil? && require_existing
 
+            handoff ||= UserTimekeepingHandoff.new(user_id: @target_user.id)
+            previous_moved_on = handoff.moved_on&.iso8601
+            previous_note = handoff.note
+            new_record = handoff.new_record?
+            handoff.moved_on = moved_on
+            handoff.note = params[:note] if params.key?(:note)
+            handoff.moved_by_user = current_user
+            next :invalid unless handoff.save
+
+            changes = { "moved_on" => { from: previous_moved_on, to: moved_on.iso8601 } }
+            changes["note"] = { from: previous_note, to: handoff.note } if previous_note != handoff.note
             AuditLog.log(
               auditable: handoff, action: new_record ? "created" : "updated", user: current_user,
-              changes_made: { "moved_on" => { from: previous_moved_on, to: moved_on.iso8601 } },
+              changes_made: changes,
               metadata: "#{new_record ? 'Recorded' : 'Changed'} Payroll time handoff for #{@target_user.full_name}: from #{moved_on.iso8601}"
             )
-            true
+            :saved
           end
 
-          if saved
+          case outcome
+          when :saved
             render json: { timekeeping_handoff: handoff.reload.as_summary_json }, status: status
+          when :not_found
+            render json: { error: NOT_RECORDED_ERROR }, status: :not_found
           else
             render json: { error: handoff.errors.full_messages.to_sentence }, status: :unprocessable_entity
           end

@@ -23,6 +23,10 @@ RSpec.describe "Moved-worker time handoff (PAYROLL_TIME_HANDOFF_ENABLED)", type:
     previous.each { |key, value| ENV[key] = value }
   end
 
+  let(:portal_client) do
+    create(:user, role: "client", client: Client.create!(first_name: "Port", last_name: "Al"))
+  end
+
   def move!(user, on:)
     UserTimekeepingHandoff.create!(user: user, moved_on: on, moved_by_user: admin)
   end
@@ -124,7 +128,7 @@ RSpec.describe "Moved-worker time handoff (PAYROLL_TIME_HANDOFF_ENABLED)", type:
       expect(json[:any_moved_workers]).to be(true)
       expect(json[:all_active_staff_moved]).to be(false)
       expect(json[:moved_workers]).to eq([ { user_id: worker.id, name: "Moved Worker", email: worker.email,
-                                             moved_on: guam_today.iso8601 } ])
+                                             moved_on: guam_today.iso8601, in_effect: true } ])
       expect(json[:routes]).to include(
         time_review: "https://payroll.example.com/timekeeping-review",
         work_details: "https://payroll.example.com/timekeeping-work-details",
@@ -153,6 +157,49 @@ RSpec.describe "Moved-worker time handoff (PAYROLL_TIME_HANDOFF_ENABLED)", type:
     it "denies client users and the signed-out" do
       get "/api/v1/timekeeping_handoff_status"
       expect(response).to have_http_status(:unauthorized)
+
+      get "/api/v1/timekeeping_handoff_status", headers: auth_headers_for[portal_client]
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    context "when moved_on is a scheduled future date" do
+      it "keeps the worker unmoved today but still reports the date" do
+        move!(worker, on: guam_today + 1)
+
+        get "/api/v1/timekeeping_handoff_status", headers: auth_headers_for[worker]
+
+        expect(json).to include(enabled: true, current_user_moved: false, moved_on: (guam_today + 1).iso8601)
+      end
+
+      it "flips to moved on the moved_on date itself" do
+        move!(worker, on: guam_today)
+
+        get "/api/v1/timekeeping_handoff_status", headers: auth_headers_for[worker]
+
+        expect(json).to include(current_user_moved: true, moved_on: guam_today.iso8601)
+      end
+
+      it "does not count scheduled workers as all staff moved, but lists them for admins" do
+        [ admin, worker ].each { |user| move!(user, on: guam_today + 1) }
+
+        get "/api/v1/timekeeping_handoff_status", headers: auth_headers_for[admin]
+
+        expect(json).to include(current_user_moved: false, any_moved_workers: true, all_active_staff_moved: false)
+        expect(json[:moved_workers].map { |row| [ row[:user_id], row[:moved_on], row[:in_effect] ] })
+          .to contain_exactly([ admin.id, (guam_today + 1).iso8601, false ], [ worker.id, (guam_today + 1).iso8601, false ])
+      end
+
+      it "only counts in-effect handoffs toward all staff moved" do
+        move!(admin, on: guam_today)
+        move!(worker, on: guam_today + 1)
+
+        get "/api/v1/timekeeping_handoff_status", headers: auth_headers_for[admin]
+        expect(json[:all_active_staff_moved]).to be(false)
+
+        UserTimekeepingHandoff.find_by!(user_id: worker.id).update!(moved_on: guam_today)
+        get "/api/v1/timekeeping_handoff_status", headers: auth_headers_for[admin]
+        expect(json[:all_active_staff_moved]).to be(true)
+      end
     end
   end
 
@@ -206,6 +253,61 @@ RSpec.describe "Moved-worker time handoff (PAYROLL_TIME_HANDOFF_ENABLED)", type:
                                                  headers: auth_headers_for[other_worker]
       expect(response).to have_http_status(:forbidden)
       expect(UserTimekeepingHandoff.count).to eq(0)
+    end
+
+    it "denies portal clients and rejects a client user_id as not found" do
+      get "/api/v1/admin/timekeeping_handoffs", headers: auth_headers_for[portal_client]
+      expect(response).to have_http_status(:forbidden)
+
+      post "/api/v1/admin/timekeeping_handoffs", params: { user_id: portal_client.id, moved_on: "2026-12-15" },
+                                                 headers: auth_headers_for[portal_client]
+      expect(response).to have_http_status(:forbidden)
+
+      post "/api/v1/admin/timekeeping_handoffs", params: { user_id: portal_client.id, moved_on: "2026-12-15" },
+                                                 headers: auth_headers_for[admin]
+      expect(response).to have_http_status(:not_found)
+      expect(UserTimekeepingHandoff.count).to eq(0)
+    end
+
+    it "answers 404 for update and destroy when no handoff is recorded" do
+      put "/api/v1/admin/timekeeping_handoffs/#{worker.id}", params: { moved_on: "2026-12-22" },
+                                                              headers: auth_headers_for[admin]
+      expect(response).to have_http_status(:not_found)
+
+      delete "/api/v1/admin/timekeeping_handoffs/#{worker.id}", headers: auth_headers_for[admin]
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "takes the person's row lock before reading or writing the handoff" do
+      move!(worker, on: Date.new(2026, 12, 15))
+      order = []
+      allow_any_instance_of(User).to receive(:lock!).and_wrap_original do |original, *args|
+        order << :lock
+        original.call(*args)
+      end
+      allow(UserTimekeepingHandoff).to receive(:find_by).and_wrap_original do |original, *args|
+        order << :find
+        original.call(*args)
+      end
+
+      put "/api/v1/admin/timekeeping_handoffs/#{worker.id}", params: { moved_on: "2026-12-22" },
+                                                              headers: auth_headers_for[admin]
+      expect(order.first(2)).to eq(%i[lock find])
+
+      order.clear
+      delete "/api/v1/admin/timekeeping_handoffs/#{worker.id}", headers: auth_headers_for[admin]
+      expect(order.first(2)).to eq(%i[lock find])
+    end
+
+    it "records note edits in the audit changes" do
+      post "/api/v1/admin/timekeeping_handoffs", params: { user_id: worker.id, moved_on: "2026-12-15", note: "Pilot" },
+                                                 headers: auth_headers_for[admin]
+      put "/api/v1/admin/timekeeping_handoffs/#{worker.id}", params: { moved_on: "2026-12-15", note: "Wave two" },
+                                                              headers: auth_headers_for[admin]
+
+      logs = AuditLog.where(auditable_type: "UserTimekeepingHandoff").order(:id)
+      expect(logs.first.changes_made).to include("note" => include("from" => nil, "to" => "Pilot"))
+      expect(logs.last.changes_made).to include("note" => include("from" => "Pilot", "to" => "Wave two"))
     end
 
     it "leaves the person's time entries untouched when reverted" do
@@ -287,6 +389,19 @@ RSpec.describe "Moved-worker time handoff (PAYROLL_TIME_HANDOFF_ENABLED)", type:
 
       post "/api/v1/time_entries", params: earlier, headers: auth_headers_for[worker]
       expect(response).to have_http_status(:created)
+    end
+
+    it "lets a worker with a scheduled future moved_on log today but not the moved date" do
+      move!(worker, on: guam_today + 1)
+      today_entry = { time_entry: { work_date: guam_today.iso8601, start_time: "09:00", end_time: "10:00" } }
+      moved_entry = { time_entry: { work_date: (guam_today + 1).iso8601, start_time: "09:00", end_time: "10:00" } }
+
+      post "/api/v1/time_entries", params: today_entry, headers: auth_headers_for[worker]
+      expect(response).to have_http_status(:created)
+
+      post "/api/v1/time_entries", params: moved_entry, headers: auth_headers_for[worker]
+      expect(response).to have_http_status(:conflict)
+      expect(json[:code]).to eq("timekeeping_moved_to_payroll")
     end
 
     it "refuses an admin entry for a moved worker on a moved date" do
@@ -385,7 +500,7 @@ RSpec.describe "Moved-worker time handoff (PAYROLL_TIME_HANDOFF_ENABLED)", type:
       report = Payroll::TimeSummaryBuilder.new(start_date: "2026-06-16", end_date: "2026-06-30").call
 
       expect(report[:timekeeping_handoff][:moved_workers]).to contain_exactly(
-        include(user_id: worker.id, moved_on: "2026-06-20", covered_until: "2026-06-19", range_includes_payroll_time: true)
+        include(user_id: worker.id, moved_on: "2026-06-20", covered_until: "2026-06-19")
       )
       expect(report.except(:timekeeping_handoff, :generated_at)).to eq(baseline.except(:generated_at))
       expect(report[:employees].first[:entries_count]).to eq(1)
@@ -402,6 +517,20 @@ RSpec.describe "Moved-worker time handoff (PAYROLL_TIME_HANDOFF_ENABLED)", type:
       get "/api/v1/admin/hours_report", params: { start_date: "2026-05-01", end_date: "2026-05-31" },
                                         headers: auth_headers_for[admin]
       expect(json).not_to have_key(:timekeeping_handoff)
+    end
+
+    it "scopes the admin hours report note to the filtered employee" do
+      move!(worker, on: Date.new(2026, 6, 20))
+
+      get "/api/v1/admin/hours_report", params: { start_date: "2026-06-16", end_date: "2026-06-30", user_id: other_worker.id },
+                                        headers: auth_headers_for[admin]
+      expect(response).to have_http_status(:ok)
+      expect(json).not_to have_key(:timekeeping_handoff)
+
+      get "/api/v1/admin/hours_report", params: { start_date: "2026-06-16", end_date: "2026-06-30", user_id: worker.id },
+                                        headers: auth_headers_for[admin]
+      expect(json[:timekeeping_handoff][:moved_workers].map { |row| row[:user_id] }).to eq([ worker.id ])
+      expect(json[:timekeeping_handoff][:moved_workers].first).not_to have_key(:range_includes_payroll_time)
     end
   end
 end

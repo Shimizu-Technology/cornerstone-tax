@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
+import { guamTodayISO as guamToday } from '../../lib/dateUtils'
 import type { ServiceType, TimeEntry } from '../../lib/api'
 import type { ClientOption } from '../../lib/timeEntryWork'
 import { formatMinutes, minutesToHoursText } from '../../lib/workDuration'
@@ -8,10 +9,6 @@ import { readDrafts, writeDrafts, type DayDraft } from './logMyDayDrafts'
 import { checkLines, detailsRequired, draftMinutes, draftsFromEntry, linesPayload, newDraft, requirementHint, useWorkLineSuggestions, type WorkLineDraft } from './workLinesModel'
 
 const DAY_LOG = 'day-log'
-
-function guamToday(): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Guam', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
-}
 
 function shiftDate(iso: string, days: number): string {
   const [year, month, day] = iso.split('-').map(Number)
@@ -219,7 +216,7 @@ export default function LogMyDay({
         ? await api.updateTimeEntry(dayLog.id, { work_date: date, work_lines: linesPayload(lines, null) }, undefined, { expectedVersion })
         : await api.createTimeEntry({ work_date: date, work_lines: linesPayload(lines, null) })
     setSaving(false)
-    if (response.status === 409) {
+    if (response.status === 409 && response.code === 'version_conflict') {
       // Someone saved this entry (or a day log for this day) first. Refetch;
       // the draft then no longer matches and the conflict panel takes over.
       setReload((value) => value + 1)

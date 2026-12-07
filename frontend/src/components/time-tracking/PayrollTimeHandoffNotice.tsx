@@ -47,7 +47,8 @@ function Card({ label, className, children }: { label: string; className?: strin
 }
 
 // For a worker who moved: live time now belongs in Payroll. Old Tax time stays
-// readable on this screen.
+// readable on this screen. Before the moved date arrives (a scheduled move) it
+// is only a heads-up: Tax clock-in and Log my day keep working until then.
 export function MovedWorkerNotice({
   status,
   className,
@@ -57,7 +58,17 @@ export function MovedWorkerNotice({
   className?: string
   historyHint?: string
 }) {
-  if (!status?.enabled || !status.current_user_moved || !status.moved_on) return null
+  if (!status?.enabled || !status.moved_on) return null
+
+  if (!status.current_user_moved) {
+    return (
+      <Card label="Time moving to Payroll" className={className}>
+        <p className="font-medium text-gray-900">Your time moves to Cornerstone Payroll on {formatWorkDate(status.moved_on)}.</p>
+        <p className="mt-1">Keep clocking in and logging your day in Tax until then. From that date on, use Payroll.</p>
+        <PayrollLinks routes={status.routes} links={WORKER_ROUTE_LINKS} label="Payroll replacements for your time" />
+      </Card>
+    )
+  }
 
   return (
     <Card label="Time moved to Payroll" className={className}>
@@ -85,16 +96,20 @@ export function MovedWorkersAdminNotice({
 }) {
   if (!status?.enabled || status.moved_workers.length === 0) return null
   const inRange = rangeEnd ? status.moved_workers.filter(worker => worker.moved_on <= rangeEnd) : status.moved_workers
+  const inEffect = (worker: { in_effect?: boolean }) => worker.in_effect !== false
+  const headline = status.all_active_staff_moved
+    ? 'All active staff have moved their time to Payroll.'
+    : status.moved_workers.some(inEffect)
+      ? 'Some staff have moved their time to Payroll.'
+      : 'Some staff are scheduled to move their time to Payroll.'
 
   return (
     <Card label="Workers moved to Payroll" className={className}>
-      <p className="font-medium text-gray-900">
-        {status.all_active_staff_moved ? 'All active staff have moved their time to Payroll.' : 'Some staff have moved their time to Payroll.'}
-      </p>
+      <p className="font-medium text-gray-900">{headline}</p>
       <ul className="mt-1 list-disc pl-5">
         {status.moved_workers.map(worker => (
           <li key={worker.user_id}>
-            {worker.name}: Moved to Payroll on {formatWorkDate(worker.moved_on)}
+            {worker.name}: {inEffect(worker) ? 'Moved' : 'Moves'} to Payroll on {formatWorkDate(worker.moved_on)}
           </li>
         ))}
       </ul>
@@ -104,6 +119,9 @@ export function MovedWorkersAdminNotice({
         </p>
       )}
       <PayrollLinks routes={status.routes} links={REVIEW_ROUTE_LINKS} label="Payroll replacements for review" />
+      {status.payroll_configured === false && (
+        <p className="mt-1 text-gray-600">The Payroll link is not set up yet. Set PAYROLL_APP_URL so these links show here.</p>
+      )}
     </Card>
   )
 }

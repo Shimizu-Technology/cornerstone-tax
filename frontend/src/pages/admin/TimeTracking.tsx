@@ -201,8 +201,11 @@ export default function TimeTracking() {
   // Payroll time handoff: null (nothing below changes) until the backend
   // reports the rollout as switched on.
   const handoff = useTimekeepingHandoff()
+  // current_user_moved flips only once today reaches moved_on: until then Tax
+  // clock-in and Log my day keep working. moved_on itself (a scheduled future
+  // date included) is the cutoff for logging new time.
   const movedToPayroll = Boolean(handoff?.current_user_moved && handoff.moved_on)
-  const movedOn = movedToPayroll ? handoff?.moved_on ?? null : null
+  const movedOn = handoff?.moved_on ?? null
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   
@@ -783,13 +786,19 @@ export default function TimeTracking() {
     }
     // Moved to Payroll: new time on or after the moved date is recorded there.
     // Earlier dates stay open for corrections and late entries.
+    // An admin can still log time for someone who has not moved, so they open
+    // the form with no employee picked instead of being turned away.
     let workDate = formatDateISO(date || currentDate)
+    let ownerId = currentUserId?.toString() || ''
     if (movedOn && workDate >= movedOn) {
-      if (date) {
+      if (isAdmin) {
+        ownerId = ''
+      } else if (date) {
         setError(`Time from ${movedOn} on is recorded in Cornerstone Payroll.`)
         return
+      } else {
+        workDate = dayBefore(movedOn)
       }
-      workDate = dayBefore(movedOn)
     }
 
     setEditingEntry(null)
@@ -800,7 +809,7 @@ export default function TimeTracking() {
       work_date: workDate,
       start_time: prefillStart || '08:00',
       end_time: prefillEnd || '17:00',
-      user_id: currentUserId?.toString() || '',
+      user_id: ownerId,
       break_minutes: null
     })
     setWorkFields({ ...EMPTY_WORK_FIELDS, description: prefillNotes || '' })
@@ -882,7 +891,7 @@ export default function TimeTracking() {
       } else if (editingEntry) {
         // Send only what the user changed so a concurrent edit is not overwritten.
         const response = await api.updateTimeEntry(editingEntry.id, editPayload, correctionReason, { expectedVersion: editingEntry.version })
-        if (response.status === 409) {
+        if (response.status === 409 && response.code === 'version_conflict') {
           // Changed elsewhere since the modal opened: nothing was saved.
           // Refetch at once so the panel and the list show what is saved now.
           setModalVersionConflict(true)
@@ -1849,7 +1858,7 @@ export default function TimeTracking() {
                   <input
                     type="date"
                     value={formData.work_date}
-                    max={movedOn && !editingEntry && (!isAdmin || !formData.user_id || formData.user_id === String(currentUserId)) ? dayBefore(movedOn) : undefined}
+                    max={movedOn && !editingEntry && (!isAdmin || formData.user_id === String(currentUserId)) ? dayBefore(movedOn) : undefined}
                     onChange={(e) => setFormData({ ...formData, work_date: e.target.value })}
                     className="w-full px-3 py-2 border border-neutral-warm rounded-lg focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent"
                     required

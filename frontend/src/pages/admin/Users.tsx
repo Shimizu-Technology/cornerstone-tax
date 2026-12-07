@@ -3,9 +3,9 @@ import { FadeUp } from '../../components/ui/MotionComponents'
 import { api } from '../../lib/api'
 import type { AdminUser } from '../../lib/api'
 import { isSharedStaffLoginFlagEnabled } from '../../lib/authConfiguration'
-import { formatDate, formatDateISO, formatWorkDate } from '../../lib/dateUtils'
+import { formatDate, formatDateISO, formatWorkDate, guamTodayISO } from '../../lib/dateUtils'
 import { MovedWorkersAdminNotice } from '../../components/time-tracking/PayrollTimeHandoffNotice'
-import { useTimekeepingHandoff } from '../../components/time-tracking/useTimekeepingHandoff'
+import { useTimekeepingHandoffState } from '../../components/time-tracking/useTimekeepingHandoff'
 
 type Tab = 'team' | 'clients'
 type TeamView = 'active' | 'terminated'
@@ -269,7 +269,7 @@ export default function Users() {
 
   // Payroll time handoff (shown only once the backend reports it switched on):
   // the date a person's live time moves to Payroll. Old Tax time stays put.
-  const handoffStatus = useTimekeepingHandoff()
+  const { status: handoffStatus, reload: reloadHandoffStatus } = useTimekeepingHandoffState()
   const handoffEnabled = Boolean(handoffStatus?.enabled)
   const [handoffOverlay, setHandoffOverlay] = useState<Record<number, string | null>>({})
   const [handoffEditId, setHandoffEditId] = useState<number | null>(null)
@@ -288,6 +288,8 @@ export default function Users() {
       if (response.error) return setPageError(response.error)
       setHandoffOverlay(previous => ({ ...previous, [user.id]: response.data?.timekeeping_handoff.moved_on ?? handoffDate }))
       setHandoffEditId(null)
+      // Refresh the status behind the top banner so it matches the row.
+      await reloadHandoffStatus()
     })
   }
 
@@ -299,6 +301,7 @@ export default function Users() {
       if (response.error) return setPageError(response.error)
       setHandoffOverlay(previous => ({ ...previous, [user.id]: null }))
       setHandoffEditId(null)
+      await reloadHandoffStatus()
     })
   }
 
@@ -320,9 +323,9 @@ export default function Users() {
     }
     return (
       <div className="mt-2 text-xs text-gray-600">
-        <p>{movedOn ? `Moved to Payroll on ${formatWorkDate(movedOn)}` : 'Payroll time: not moved'}</p>
+        <p>{movedOn ? `${movedOn > guamTodayISO() ? 'Moves' : 'Moved'} to Payroll on ${formatWorkDate(movedOn)}` : 'Payroll time: not moved'}</p>
         <div className="flex flex-wrap gap-1">
-          <button type="button" disabled={busy} onClick={() => { setHandoffDate(movedOn ?? formatDateISO(new Date())); setHandoffEditId(user.id) }} aria-label={`${movedOn ? 'Change' : 'Set'} Payroll time date for ${name}`} className="min-h-11 rounded-lg px-2 text-sm font-semibold text-primary hover:bg-primary/5 disabled:opacity-50">
+          <button type="button" disabled={busy} onClick={() => { setHandoffDate(movedOn ?? guamTodayISO()); setHandoffEditId(user.id) }} aria-label={`${movedOn ? 'Change' : 'Set'} Payroll time date for ${name}`} className="min-h-11 rounded-lg px-2 text-sm font-semibold text-primary hover:bg-primary/5 disabled:opacity-50">
             {movedOn ? 'Change date' : 'Move to Payroll'}
           </button>
           {movedOn && (

@@ -260,7 +260,7 @@ export default function EditTimeEntryModal({
 
       const response = await api.updateTimeEntry(entry.id, payload, correctionReason, { expectedVersion: entry.version })
 
-      if (response.status === 409) {
+      if (response.status === 409 && response.code === 'version_conflict') {
         // Refetch at once so the panel (and the list behind) show what is
         // saved now, not what this modal opened with.
         setVersionConflict(true)

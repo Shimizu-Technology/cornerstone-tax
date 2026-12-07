@@ -35,7 +35,7 @@ module Payroll
       }
       # Only with PAYROLL_TIME_HANDOFF_ENABLED on and a moved worker in range;
       # employees, days and totals above are unchanged either way.
-      coverage = PayrollTimeHandoff.coverage_for_range(start_date, end_date)
+      coverage = PayrollTimeHandoff.coverage_for_range(end_date)
       result[:timekeeping_handoff] = coverage if coverage
       result
     end
