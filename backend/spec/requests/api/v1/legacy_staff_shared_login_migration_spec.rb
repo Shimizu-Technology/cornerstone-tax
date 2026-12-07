@@ -147,4 +147,65 @@ RSpec.describe "Legacy staff shared login migration", type: :request do
     expect(response).to have_http_status(:forbidden)
     expect(response_code).to eq("tax_role_mismatch")
   end
+
+  it "refuses a Payroll grant that names a different Tax user id after linking" do
+    link_legacy_admin!
+    ENV["PAYROLL_SHARED_STAFF_LOGIN_ENABLED"] = "true"
+    other = create(:user, :admin, clerk_id: "user_tax_other_admin")
+    mismatched = payroll_verification
+    mismatched.tax_user_id = other.id
+    allow(PayrollStaffAuthClient).to receive(:verify)
+      .with(token: payroll_token, origin: allowed_origin)
+      .and_return(mismatched)
+
+    get "/api/v1/auth/me", headers: payroll_headers
+
+    expect(response).to have_http_status(:forbidden)
+    expect(response_code).to eq("tax_staff_link_mismatch")
+  end
+
+  it "keeps a linked employee on the same pre-flip, post-flip, and rollback path" do
+    employee = create(:user, :employee, clerk_id: "user_tax_legacy_employee", email: "legacy.employee@example.com")
+    employee_clerk_id = "user_payroll_legacy_employee"
+    employee_token = jwt_with_issuer(payroll_issuer, sub: employee_clerk_id)
+    employee_legacy_token = jwt_with_issuer(tax_issuer, sub: "user_tax_legacy_employee")
+    employee_headers = { "Authorization" => "Bearer #{employee_token}", "Origin" => allowed_origin }
+    employee_legacy_headers = { "Authorization" => "Bearer #{employee_legacy_token}" }
+    allow(ClerkAuth).to receive(:verify)
+      .with(employee_legacy_token)
+      .and_return({ "sub" => "user_tax_legacy_employee", "email" => employee.email })
+    allow(PayrollStaffAuthClient).to receive(:verify)
+      .with(token: employee_token, origin: allowed_origin)
+      .and_return(
+        PayrollStaffAuthClient::Result.new(
+          authorized: true, status: :ok, issuer: payroll_issuer, clerk_id: employee_clerk_id,
+          payroll_user_id: 502, grant_id: 602, tax_role: "employee", tax_user_id: employee.id, mfa_verified: true
+        )
+      )
+
+    Admin::LinkLegacyStaffPayrollIdentityService.call(
+      tax_user_id: employee.id, payroll_user_id: 502, payroll_grant_id: 602,
+      payroll_clerk_id: employee_clerk_id, expected_tax_role: "employee"
+    )
+
+    get "/api/v1/auth/me", headers: employee_legacy_headers
+    expect(response).to have_http_status(:ok)
+
+    ENV["PAYROLL_SHARED_STAFF_LOGIN_ENABLED"] = "true"
+
+    get "/api/v1/auth/me", headers: employee_headers
+    expect(response).to have_http_status(:ok)
+    expect(JSON.parse(response.body).dig("user", "id")).to eq(employee.id)
+    expect(JSON.parse(response.body).dig("user", "role")).to eq("employee")
+
+    get "/api/v1/auth/me", headers: employee_legacy_headers
+    expect(response).to have_http_status(:forbidden)
+    expect(response_code).to eq("legacy_staff_auth_fenced")
+
+    ENV["PAYROLL_SHARED_STAFF_LOGIN_ENABLED"] = "false"
+
+    get "/api/v1/auth/me", headers: employee_legacy_headers
+    expect(response).to have_http_status(:ok)
+    expect(employee.reload.clerk_id).to eq("user_tax_legacy_employee")
+  end
 end

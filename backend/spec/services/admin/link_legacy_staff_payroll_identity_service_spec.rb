@@ -136,6 +136,36 @@ RSpec.describe Admin::LinkLegacyStaffPayrollIdentityService do
       expect(user.clerk_id).to eq("user_tax_legacy_admin")
     end
 
+    it "returns a reloaded user and the normalized identity on the result" do
+      result = link(dry_run: true, payroll_issuer: "HTTPS://Payroll.Clerk.Accounts.dev/")
+
+      expect(result.user.payroll_clerk_id).to be_nil
+      expect(result.user.payroll_user_id).to be_nil
+      expect(result.user.shared_staff_login_migrated_at).to be_nil
+      expect(result.user.changed?).to be(false)
+      expect(result.payroll_issuer).to eq(payroll_issuer)
+      expect(result.payroll_user_id).to eq(501)
+      expect(result.payroll_grant_id).to eq(601)
+      expect(result.migrated_at).to be_present
+    end
+
+    it "still rolls back when the caller already holds an open transaction" do
+      result = nil
+      User.transaction do
+        expect { result = link(dry_run: true) }.not_to change(AuditLog, :count)
+      end
+
+      expect(result).to be_dry_run
+      expect(User.find(legacy_admin.id).has_payroll_shared_identity?).to be(false)
+    end
+
+    it "exposes the normalized identity on a real link too" do
+      result = link
+      expect(result.payroll_issuer).to eq(payroll_issuer)
+      expect(result.payroll_user_id).to eq(501)
+      expect(result.payroll_grant_id).to eq(601)
+    end
+
     it "reports :already_linked on an identical existing link and leaves it alone" do
       link
       migrated_at = legacy_admin.reload.shared_staff_login_migrated_at
@@ -157,6 +187,27 @@ RSpec.describe Admin::LinkLegacyStaffPayrollIdentityService do
     it "still refuses invalid targets" do
       legacy_admin.terminate!(by: actor, reason: "gone")
       expect { link(dry_run: true) }.to raise_error(described_class::ConflictError, /terminated/)
+    end
+  end
+
+  describe "actor" do
+    it "refuses a non-admin actor" do
+      employee = create(:user, :employee, clerk_id: "user_tax_plain_employee")
+      expect_refusal(described_class::ValidationError, /must be an admin/) { link(actor: employee) }
+    end
+
+    it "refuses a terminated actor" do
+      actor.terminate!(by: legacy_employee, reason: "gone")
+      expect_refusal(described_class::ValidationError, /is terminated/) { link(actor: actor) }
+    end
+
+    it "refuses an unsaved or non-User actor" do
+      expect_refusal(described_class::ValidationError, /persisted Tax user/) { link(actor: User.new(role: "admin")) }
+      expect_refusal(described_class::ValidationError, /persisted Tax user/) { link(actor: "admin") }
+    end
+
+    it "allows a nil actor" do
+      expect(link(actor: nil).status).to eq(:linked)
     end
   end
 
@@ -206,6 +257,17 @@ RSpec.describe Admin::LinkLegacyStaffPayrollIdentityService do
       expect_refusal(described_class::ConflictError, /previously unlinked or revoked/) { link }
     end
 
+    it "refuses the Payroll user that was last unlinked when no grant ids remain" do
+      legacy_admin.update!(last_unlinked_payroll_user_id: 501, unlinked_payroll_grant_ids: [])
+      expect_refusal(described_class::ConflictError, /Payroll user 501 was previously unlinked/) { link }
+      expect(legacy_admin.reload.has_payroll_shared_identity?).to be(false)
+    end
+
+    it "allows a different Payroll user after an earlier one was unlinked" do
+      legacy_admin.update!(last_unlinked_payroll_user_id: 777, unlinked_payroll_grant_ids: [])
+      expect(link.status).to eq(:linked)
+    end
+
     it "refuses a Payroll clerk id equal to the legacy Tax clerk id" do
       expect_refusal(described_class::ConflictError, /distinct from the legacy Tax clerk_id/) do
         link(payroll_clerk_id: "user_tax_legacy_admin")
@@ -240,6 +302,7 @@ RSpec.describe Admin::LinkLegacyStaffPayrollIdentityService do
       end
 
       it "refuses a different payroll_issuer" do
+        ENV.delete("PAYROLL_CLERK_ISSUER")
         expect_refusal(described_class::ConflictError, /differs on payroll_issuer/) do
           link(payroll_issuer: "https://other-payroll.clerk.accounts.dev")
         end
@@ -272,21 +335,41 @@ RSpec.describe Admin::LinkLegacyStaffPayrollIdentityService do
                payroll_user_id: 900, payroll_grant_id: 901, shared_staff_login_migrated_at: 1.day.ago)
       end
 
-      it "refuses a taken payroll_clerk_id" do
-        expect_refusal(described_class::ConflictError, /already holds/) { link(payroll_clerk_id: "user_payroll_owner") }
+      it "refuses a taken payroll_clerk_id and names the holder's Tax user id" do
+        expect_refusal(described_class::ConflictError, /Another Tax user \(##{owner.id}\) already holds/) do
+          link(payroll_clerk_id: "user_payroll_owner")
+        end
       end
 
-      it "refuses a taken payroll_user_id" do
-        expect_refusal(described_class::ConflictError, /already holds/) { link(payroll_user_id: 900) }
+      it "refuses a taken payroll_user_id and names the holder's Tax user id" do
+        expect_refusal(described_class::ConflictError, /Another Tax user \(##{owner.id}\) already holds/) do
+          link(payroll_user_id: 900)
+        end
       end
 
-      it "refuses a taken payroll_grant_id" do
-        expect_refusal(described_class::ConflictError, /already holds/) { link(payroll_grant_id: 901) }
+      it "refuses a taken payroll_grant_id and names the holder's Tax user id" do
+        expect_refusal(described_class::ConflictError, /Another Tax user \(##{owner.id}\) already holds/) do
+          link(payroll_grant_id: 901)
+        end
+      end
+
+      it "never puts a Clerk id in the conflict message" do
+        expect { link(payroll_clerk_id: "user_payroll_owner") }.to raise_error(described_class::ConflictError) do |error|
+          expect(error.message).not_to include("user_payroll_owner")
+          expect(error.message).not_to include("user_tax_owner")
+        end
       end
 
       it "maps a database-level unique violation to a ConflictError" do
         allow_any_instance_of(User).to receive(:update!).and_raise(ActiveRecord::RecordNotUnique)
-        expect_refusal(described_class::ConflictError, /already holds/) { link }
+        expect_refusal(described_class::ConflictError, /already holds/) { link(payroll_user_id: 900) }
+      end
+
+      it "maps an invalid audit row to a ValidationError rather than a uniqueness conflict" do
+        allow(AuditLog).to receive(:log).and_raise(ActiveRecord::RecordInvalid.new(AuditLog.new))
+        expect(User.where(payroll_user_id: 501)).to be_empty
+        expect { link }.to raise_error(described_class::ValidationError, /AuditLog validation/)
+        expect(legacy_admin.reload.has_payroll_shared_identity?).to be(false)
       end
     end
 
@@ -294,6 +377,19 @@ RSpec.describe Admin::LinkLegacyStaffPayrollIdentityService do
       it "refuses a blank issuer when PAYROLL_CLERK_ISSUER is unset" do
         ENV.delete("PAYROLL_CLERK_ISSUER")
         expect_refusal(described_class::ValidationError, /payroll_issuer is required/) { link }
+      end
+
+      it "refuses an explicit issuer that differs from a configured PAYROLL_CLERK_ISSUER" do
+        expect_refusal(described_class::ValidationError, /must match PAYROLL_CLERK_ISSUER/) do
+          link(payroll_issuer: "https://other-payroll.clerk.accounts.dev")
+        end
+        expect(legacy_admin.reload.has_payroll_shared_identity?).to be(false)
+      end
+
+      it "accepts an explicit issuer when PAYROLL_CLERK_ISSUER is unset" do
+        ENV.delete("PAYROLL_CLERK_ISSUER")
+        link(payroll_issuer: "https://other-payroll.clerk.accounts.dev")
+        expect(legacy_admin.reload.payroll_issuer).to eq("https://other-payroll.clerk.accounts.dev")
       end
 
       it "refuses an invalid issuer" do
@@ -311,7 +407,10 @@ RSpec.describe Admin::LinkLegacyStaffPayrollIdentityService do
     end
 
     context "with invalid ids" do
-      [ nil, "", "  ", 0, -3, "abc", "1.5", 2.5, "-4", [ 1 ] ].each do |bad|
+      [
+        nil, "", "  ", 0, -3, "abc", "1.5", 2.5, "-4", [ 1 ], "12abc", "1e3", "0x10",
+        9_223_372_036_854_775_808, "9223372036854775808"
+      ].each do |bad|
         %i[tax_user_id payroll_user_id payroll_grant_id].each do |field|
           it "refuses #{field}=#{bad.inspect}" do
             expect_refusal(described_class::ValidationError, /#{field} must be a positive integer/) do

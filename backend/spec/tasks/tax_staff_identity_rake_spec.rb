@@ -85,6 +85,36 @@ RSpec.describe "tax_staff:link_legacy_identity" do
     expect(AuditLog.where(auditable_type: "User", auditable_id: legacy_admin.id)).to be_empty
   end
 
+  %w[1 yes YES true].each do |truthy|
+    it "treats DRY_RUN=#{truthy} as a dry run" do
+      set_env("DRY_RUN" => " #{truthy} ")
+
+      expect { run_task }.to output(/DRY_RUN.*rolled back/m).to_stdout
+      expect(User.find(legacy_admin.id).has_payroll_shared_identity?).to be(false)
+    end
+  end
+
+  [ "false", "0", "no", "" ].each do |falsy|
+    it "treats DRY_RUN=#{falsy.inspect} as a real run" do
+      set_env("DRY_RUN" => falsy)
+
+      expect { run_task }.to output(/tax_staff:link_legacy_identity LINKED/).to_stdout
+      expect(legacy_admin.reload.has_payroll_shared_identity?).to be(true)
+    end
+  end
+
+  %w[ture yess maybe 2].each do |typo|
+    it "aborts on an invalid DRY_RUN=#{typo} instead of writing" do
+      set_env("DRY_RUN" => typo)
+
+      expect { run_task }
+        .to raise_error(SystemExit) { |e| expect(e.status).to eq(1) }
+        .and output(/DRY_RUN must be one of.*nothing was changed/).to_stderr
+      expect(legacy_admin.reload.has_payroll_shared_identity?).to be(false)
+      expect(AuditLog.where(auditable: legacy_admin)).to be_empty
+    end
+  end
+
   it "reports ALREADY_LINKED on an identical re-run without a second audit row" do
     set_env
     expect { run_task }.to output(/LINKED/).to_stdout
@@ -126,6 +156,28 @@ RSpec.describe "tax_staff:link_legacy_identity" do
   end
 
   describe "ACTOR_USER_ID" do
+    it "is optional outside production" do
+      set_env
+      expect { run_task }.to output(/LINKED/).to_stdout
+    end
+
+    it "is required in production" do
+      allow(Rails.env).to receive(:production?).and_return(true)
+      set_env
+
+      expect { run_task }
+        .to raise_error(SystemExit) { |e| expect(e.status).to eq(1) }
+        .and output(/ACTOR_USER_ID is required in production/).to_stderr
+      expect(legacy_admin.reload.has_payroll_shared_identity?).to be(false)
+    end
+
+    it "is accepted in production when provided" do
+      allow(Rails.env).to receive(:production?).and_return(true)
+      set_env("ACTOR_USER_ID" => actor.id.to_s)
+
+      expect { run_task }.to output(/LINKED/).to_stdout
+    end
+
     it "refuses an unknown actor" do
       set_env("ACTOR_USER_ID" => (User.maximum(:id) + 100).to_s)
       expect { run_task }

@@ -3,11 +3,24 @@
 namespace :tax_staff do
   desc "Link a pre-existing legacy Tax staff account to its Payroll shared-login identity (run BEFORE enabling shared staff login). " \
        "Env: TAX_USER_ID PAYROLL_USER_ID PAYROLL_GRANT_ID PAYROLL_CLERK_ID EXPECTED_TAX_ROLE=admin|employee " \
-       "[PAYROLL_ISSUER] [ACTOR_USER_ID] [REASON] [DRY_RUN=true]"
+       "[PAYROLL_ISSUER] [ACTOR_USER_ID (required in production)] [REASON] [DRY_RUN=true|false]"
   task link_legacy_identity: :environment do
     required = %w[TAX_USER_ID PAYROLL_USER_ID PAYROLL_GRANT_ID PAYROLL_CLERK_ID EXPECTED_TAX_ROLE]
     missing = required.select { |name| ENV[name].blank? }
     abort "Missing required environment variables: #{missing.join(', ')}" if missing.any?
+
+    # Fail safe: only an explicit boolean is accepted, so a typo such as
+    # DRY_RUN=ture can never fall through to a real write.
+    dry_run =
+      case ENV["DRY_RUN"].to_s.strip.downcase
+      when "true", "1", "yes" then true
+      when "", "false", "0", "no" then false
+      else abort "DRY_RUN must be one of true, 1, yes, false, 0, no (got #{ENV['DRY_RUN'].inspect}); nothing was changed"
+      end
+
+    if ENV["ACTOR_USER_ID"].blank? && Rails.env.production?
+      abort "ACTOR_USER_ID is required in production so the audit row names the operator"
+    end
 
     actor = nil
     if ENV["ACTOR_USER_ID"].present?
@@ -19,8 +32,6 @@ namespace :tax_staff do
       abort "ACTOR_USER_ID #{actor_id} must be an admin" unless actor.role == "admin"
       abort "ACTOR_USER_ID #{actor_id} is terminated" if actor.terminated?
     end
-
-    dry_run = ENV["DRY_RUN"].to_s.strip.downcase == "true"
 
     begin
       result = Admin::LinkLegacyStaffPayrollIdentityService.call(
@@ -52,9 +63,9 @@ namespace :tax_staff do
     puts "  email:                      #{user.email}"
     puts "  role:                       #{user.role}"
     puts "  legacy_clerk_id preserved:  yes"
-    puts "  payroll_user_id:            #{user.payroll_user_id || ENV['PAYROLL_USER_ID']}"
-    puts "  payroll_grant_id:           #{user.payroll_grant_id || ENV['PAYROLL_GRANT_ID']}"
-    puts "  payroll_issuer:             #{user.payroll_issuer || '(from request)'}"
+    puts "  payroll_user_id:            #{result.payroll_user_id}"
+    puts "  payroll_grant_id:           #{result.payroll_grant_id}"
+    puts "  payroll_issuer:             #{result.payroll_issuer}"
     puts "  migrated_at:                #{result.migrated_at&.iso8601}"
     puts "  DRY RUN: validated and rolled back; no changes were made." if result.dry_run?
     puts "  No changes made (identical link already present)." if result.already_linked?

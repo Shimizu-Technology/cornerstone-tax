@@ -12,14 +12,19 @@ module Admin
   # any differing existing link is a conflict and is never overwritten.
   class LinkLegacyStaffPayrollIdentityService
     DEFAULT_REASON = "Pre-flip legacy staff shared login link"
-    LINKABLE_ROLES = %w[admin employee].freeze
+    # PostgreSQL signed bigint maximum; anything larger raises ActiveModel::RangeError.
+    MAX_ID = 9_223_372_036_854_775_807
 
     class Error < StandardError; end
     class ValidationError < Error; end
     class NotFoundError < Error; end
     class ConflictError < Error; end
 
-    Result = Struct.new(:status, :changed, :user, :migrated_at, keyword_init: true) do
+    Result = Struct.new(
+      :status, :changed, :user, :migrated_at,
+      :payroll_issuer, :payroll_user_id, :payroll_grant_id,
+      keyword_init: true
+    ) do
       def changed?
         changed == true
       end
@@ -57,8 +62,8 @@ module Admin
       @payroll_grant_id = positive_integer!(:payroll_grant_id, payroll_grant_id)
       @payroll_clerk_id = normalize_payroll_clerk_id!(payroll_clerk_id)
       @expected_tax_role = normalize_expected_role!(expected_tax_role)
-      @payroll_issuer = normalize_issuer!(payroll_issuer.presence || ENV["PAYROLL_CLERK_ISSUER"])
-      @actor = actor
+      @payroll_issuer = normalize_issuer!(payroll_issuer)
+      @actor = validate_actor!(actor)
       @reason = reason.to_s.strip.presence || DEFAULT_REASON
       @dry_run = dry_run == true
     end
@@ -66,8 +71,13 @@ module Admin
     def call
       result = nil
 
-      User.transaction do
-        user = User.lock("FOR UPDATE").find_by(id: @tax_user_id)
+      user = nil
+
+      # requires_new makes the dry run's Rollback real even when a caller
+      # already holds a joinable outer transaction (a bare nested transaction
+      # would swallow the Rollback and commit the writes).
+      User.transaction(requires_new: true) do
+        user = User.lock(User::ROW_MUTEX).find_by(id: @tax_user_id)
         raise NotFoundError, "Tax user ##{@tax_user_id} was not found" if user.nil?
 
         assert_linkable!(user)
@@ -84,21 +94,44 @@ module Admin
         raise ActiveRecord::Rollback if @dry_run
       end
 
+      # The rollback leaves the in-memory record holding the unpersisted
+      # payroll attributes; reload so the caller sees what is really stored.
+      user.reload if @dry_run
+
       result
     rescue ActiveRecord::RecordNotUnique
       raise ConflictError,
-            "Another Tax user already holds this Payroll clerk id, Payroll user id, or Payroll grant id. " \
-            "Nothing was changed."
+            "Another Tax user#{holder_label} already holds this Payroll clerk id, Payroll user id, or " \
+            "Payroll grant id. Nothing was changed."
     rescue ActiveRecord::RecordInvalid => e
       messages = e.record.errors.full_messages.to_sentence
+
+      unless e.record.is_a?(User)
+        raise ValidationError, "Link rejected by #{e.record.class.name} validation: #{messages}"
+      end
+
       if e.record.errors.details.values.flatten.any? { |detail| detail[:error] == :taken }
-        raise ConflictError, "Another Tax user already holds this Payroll identity (#{messages}). Nothing was changed."
+        raise ConflictError,
+              "Another Tax user#{holder_label} already holds this Payroll identity (#{messages}). " \
+              "Nothing was changed."
       end
 
       raise ValidationError, "Link rejected by Tax user validation: #{messages}"
     end
 
     private
+
+    # Tax user ids (never Clerk ids) of any other account holding part of this
+    # identity, so an operator can find the duplicate row immediately.
+    def holder_label
+      ids = User.where.not(id: @tax_user_id)
+                .where(
+                  "payroll_clerk_id = :clerk_id OR payroll_user_id = :user_id OR payroll_grant_id = :grant_id",
+                  clerk_id: @payroll_clerk_id, user_id: @payroll_user_id, grant_id: @payroll_grant_id
+                )
+                .order(:id).pluck(:id)
+      ids.any? ? " (##{ids.join(', #')})" : ""
+    end
 
     def assert_linkable!(user)
       if user.terminated?
@@ -131,6 +164,16 @@ module Admin
               "Payroll grant #{@payroll_grant_id} was previously unlinked or revoked for Tax user ##{user.id}"
       end
 
+      # Mirrors TaxRequestAuthenticator#bind_first_time_payroll_staff: that
+      # path refuses this Payroll user after an unlink, so linking it here
+      # would hand out an identity the login would then reject.
+      if user.last_unlinked_payroll_user_id.present? &&
+         user.last_unlinked_payroll_user_id.to_i == @payroll_user_id &&
+         user.unlinked_payroll_grant_ids.empty?
+        raise ConflictError,
+              "Payroll user #{@payroll_user_id} was previously unlinked from Tax user ##{user.id}"
+      end
+
       if user.clerk_id == @payroll_clerk_id
         raise ConflictError,
               "Payroll clerk id must be distinct from the legacy Tax clerk_id of user ##{user.id}"
@@ -141,12 +184,7 @@ module Admin
       mismatches = identity_mismatches(user)
 
       if mismatches.empty? && user.shared_staff_login_migrated_at.present?
-        return Result.new(
-          status: :already_linked,
-          changed: false,
-          user: user,
-          migrated_at: user.shared_staff_login_migrated_at
-        )
+        return build_result(:already_linked, false, user, user.shared_staff_login_migrated_at)
       end
 
       detail =
@@ -198,12 +236,31 @@ module Admin
         metadata: "Linked legacy Tax staff account to Payroll shared staff identity (operator tool). Reason: #{@reason}"
       )
 
+      build_result(@dry_run ? :dry_run_link : :linked, !@dry_run, user, migrated_at)
+    end
+
+    def build_result(status, changed, user, migrated_at)
       Result.new(
-        status: @dry_run ? :dry_run_link : :linked,
-        changed: !@dry_run,
+        status: status,
+        changed: changed,
         user: user,
-        migrated_at: migrated_at
+        migrated_at: migrated_at,
+        payroll_issuer: @payroll_issuer,
+        payroll_user_id: @payroll_user_id,
+        payroll_grant_id: @payroll_grant_id
       )
+    end
+
+    def validate_actor!(actor)
+      return nil if actor.nil?
+
+      unless actor.is_a?(User) && actor.persisted?
+        raise ValidationError, "actor must be a persisted Tax user"
+      end
+      raise ValidationError, "actor Tax user ##{actor.id} is terminated" if actor.terminated?
+      raise ValidationError, "actor Tax user ##{actor.id} must be an admin" unless actor.role == "admin"
+
+      actor
     end
 
     def positive_integer!(name, value)
@@ -213,8 +270,8 @@ module Admin
         when String then value.strip.match?(/\A\d+\z/) ? value.strip.to_i : nil
         end
 
-      if integer.nil? || integer <= 0
-        raise ValidationError, "#{name} must be a positive integer (got #{value.inspect})"
+      if integer.nil? || integer <= 0 || integer > MAX_ID
+        raise ValidationError, "#{name} must be a positive integer no larger than #{MAX_ID} (got #{value.inspect})"
       end
 
       integer
@@ -235,12 +292,14 @@ module Admin
 
     def normalize_expected_role!(value)
       role = value.to_s.strip
-      return role if LINKABLE_ROLES.include?(role)
+      return role if User::STAFF_ROLES.include?(role)
 
-      raise ValidationError, "expected_tax_role must be one of #{LINKABLE_ROLES.join(', ')} (got #{value.inspect})"
+      raise ValidationError, "expected_tax_role must be one of #{User::STAFF_ROLES.join(', ')} (got #{value.inspect})"
     end
 
-    def normalize_issuer!(value)
+    def normalize_issuer!(override)
+      configured = IssuerUrl.normalize_issuer(ENV["PAYROLL_CLERK_ISSUER"])
+      value = override.presence || ENV["PAYROLL_CLERK_ISSUER"]
       raise ValidationError, "payroll_issuer is required (pass it or set PAYROLL_CLERK_ISSUER)" if value.to_s.strip.blank?
 
       issuer = IssuerUrl.normalize_issuer(value)
@@ -249,6 +308,14 @@ module Admin
       tax_issuer = ClerkAuth.configured_issuer
       if tax_issuer.present? && issuer == tax_issuer
         raise ValidationError, "payroll_issuer must be distinct from the Tax Clerk issuer"
+      end
+
+      # PayrollStaffAuthClient only accepts tokens from PAYROLL_CLERK_ISSUER,
+      # so a link under any other issuer could never sign in.
+      if configured.present? && issuer != configured
+        raise ValidationError,
+              "payroll_issuer must match PAYROLL_CLERK_ISSUER (#{configured}); " \
+              "Tax would refuse shared sign-in for any other issuer"
       end
 
       issuer
