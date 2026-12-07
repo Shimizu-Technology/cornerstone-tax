@@ -64,6 +64,7 @@ RSpec.describe "Staff legacy access fence, live clock continuity, and rehearsed 
         Api::V1::Payroll::TimeSummariesController
         Api::V1::Payroll::WorkHoursController
         Api::V1::Payroll::WorkChoicesController
+        Api::V1::Payroll::StaffTimeHistoriesController
       ]
       direct_authenticator_controllers = %w[
         Api::V1::AuthController
