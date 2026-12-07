@@ -86,6 +86,34 @@ RSpec.describe "tax_payroll:export_staff_time_history" do
     expect(File.read(output)).to eq("keep me")
   end
 
+  it "refuses a missing folder or a symlink at OUTPUT, before reading anything" do
+    ENV["OUTPUT"] = File.join(dir, "missing", "export.json")
+    expect(Payroll::StaffTimeHistoryExporter).not_to receive(:new)
+    expect { run_task }.to raise_error(SystemExit, /isn't a directory/)
+
+    File.symlink(File.join(dir, "elsewhere.json"), output)
+    ENV["OUTPUT"] = output
+    expect { run_task }.to raise_error(SystemExit, /already exists/)
+    expect(File.exist?(File.join(dir, "elsewhere.json"))).to be(false)
+  end
+
+  it "moves the file into place where the file system can't link" do
+    ENV.update("OUTPUT" => output, "START_DATE" => "2026-03-01", "END_DATE" => "2026-03-31")
+    allow(File).to receive(:link).and_raise(Errno::EXDEV)
+
+    expect(run_task).to include("Wrote #{output}")
+    expect(JSON.parse(File.read(output, encoding: "UTF-8"))["manifest"]["expected"]).to include("entries" => 2)
+    expect(Dir.children(dir)).to eq([ "export.json" ])
+  end
+
+  it "stops cleanly, writing nothing, when Tax holds a value the export can't carry" do
+    entries.first.update_column(:break_minutes, -5)
+    ENV["OUTPUT"] = output
+
+    expect { run_task }.to raise_error(SystemExit, /time entry ##{entries.first.id} has a negative break/)
+    expect(Dir.children(dir)).to be_empty
+  end
+
   it "refuses a bad date range and writes nothing" do
     ENV.update("OUTPUT" => output, "START_DATE" => "2026-03-31", "END_DATE" => "2026-03-01")
 

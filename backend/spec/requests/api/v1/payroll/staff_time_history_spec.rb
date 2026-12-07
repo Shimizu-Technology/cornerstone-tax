@@ -68,6 +68,20 @@ RSpec.describe "Api::V1::Payroll::StaffTimeHistory", type: :request do
     expect(json["chunks"].flat_map { |chunk| chunk["entries"] }.map { |row| row["id"] }).to eq([ in_range.id, out_of_range.id ])
   end
 
+  it "sends non-ASCII text as UTF-8 JSON that keeps its checksums" do
+    client = Client.create!(first_name: "A", last_name: "A", client_type: "business", business_name: "Café 会計 😀")
+    TimeEntry.create!(user: alice, work_date: monday + 1, entry_method: "manual", approval_status: "approved", client: client,
+                      tax_return: TaxReturn.create!(client: client, tax_year: 2025),
+                      start_time: tz.parse("#{monday + 1} 09:00"), end_time: tz.parse("#{monday + 1} 10:00"))
+
+    signed_get("start_date=2026-03-01&end_date=2026-03-31")
+
+    expect(response).to have_http_status(:ok)
+    expect(response.headers["Content-Type"]).to eq("application/json; charset=utf-8")
+    expect(response.body.dup.force_encoding("UTF-8")).to include("Café 会計 😀")
+    expect(json["manifest"]["chunk_checksums"]).to eq(json["chunks"].map { |chunk| Payroll::CanonicalJson.checksum(chunk) })
+  end
+
   it "changes nothing in Tax" do
     expect { signed_get("start_date=2026-03-01&end_date=2026-03-31") }
       .not_to(change { [ TimeEntry.order(:id).pluck(:updated_at, :work_version), ReportExport.count, AuditLog.count ] })
@@ -81,6 +95,27 @@ RSpec.describe "Api::V1::Payroll::StaffTimeHistory", type: :request do
     signed_get("start_date=March")
     expect(response).to have_http_status(:bad_request)
     expect(json["error"]).to include("start_date")
+  end
+
+  it "refuses with 422, never cached, when Tax holds a value the export can't carry" do
+    in_range.update_column(:break_minutes, -5)
+
+    signed_get("start_date=2026-03-01&end_date=2026-03-31")
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.headers["Cache-Control"]).to eq("no-store")
+    expect(json["error"]).to include("time entry ##{in_range.id}", "negative break")
+  end
+
+  it "refuses with 400 an export that would need more than the most chunks" do
+    stub_const("Payroll::StaffTimeHistoryExporter::LIMITS", Payroll::StaffTimeHistoryExporter::LIMITS.merge(entries: 1))
+    stub_const("Payroll::StaffTimeHistoryExporter::MAX_CHUNKS", 1)
+
+    signed_get
+
+    expect(response).to have_http_status(:bad_request)
+    expect(response.headers["Cache-Control"]).to eq("no-store")
+    expect(json["error"]).to include("more than 1 chunks")
   end
 
   describe "authentication" do

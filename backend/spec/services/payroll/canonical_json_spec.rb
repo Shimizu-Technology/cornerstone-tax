@@ -72,8 +72,27 @@ RSpec.describe Payroll::CanonicalJson do
         .to eq("day" => "2026-03-02", "at" => "2026-03-02T22:00:00Z", "kind" => "tax_return", "list" => [ nil, true ])
     end
 
+    it "writes a DateTime as UTC, ahead of Date, and leaves a plain Time as it was" do
+      datetime = DateTime.new(2026, 3, 3, 8, 0, 0, "+10:00")
+      local = Time.new(2026, 3, 3, 8, 0, 0, "+10:00")
+
+      expect(described_class.normalize(datetime)).to eq("2026-03-02T22:00:00Z")
+      expect(described_class.normalize(local)).to eq("2026-03-02T22:00:00Z")
+      expect(local.utc_offset).to eq(10 * 3600)
+      expect(local).not_to be_utc
+      expect(described_class.timestamp(nil)).to be_nil
+    end
+
+    it "never writes a whole number as a float, even a BigDecimal Float can't tell from one" do
+      normalized = described_class.normalize("a" => BigDecimal("1.00000000000000001"), "b" => BigDecimal("2.9999999999999999999"))
+
+      expect(normalized).to eq("a" => 1, "b" => 3)
+      expect(normalized.values).to all(be_an(Integer))
+      expect(described_class.generate(normalized)).to eq('{"a":1,"b":3}')
+    end
+
     it "refuses numbers the two sides would write differently" do
-      [ Float::NAN, Float::INFINITY, -Float::INFINITY, BigDecimal("NaN"), 0.00001, 1e20, 2**53 ].each do |value|
+      [ Float::NAN, Float::INFINITY, -Float::INFINITY, BigDecimal("NaN"), 0.00001, 1e20, 2**53, BigDecimal("1e400") ].each do |value|
         expect { described_class.normalize(value) }.to raise_error(described_class::Error)
       end
     end

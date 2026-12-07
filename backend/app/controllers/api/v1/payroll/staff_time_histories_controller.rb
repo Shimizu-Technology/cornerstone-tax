@@ -18,6 +18,9 @@ module Api
           render body: JSON.generate(payload), content_type: "application/json"
         rescue ::Payroll::StaffTimeHistoryExporter::InvalidRange => e
           render json: { error: e.message }, status: :bad_request
+        rescue ::Payroll::CanonicalJson::Error => e
+          # Tax holds a value the export can't carry faithfully; say which.
+          render json: { error: e.message }, status: :unprocessable_entity
         end
       end
     end

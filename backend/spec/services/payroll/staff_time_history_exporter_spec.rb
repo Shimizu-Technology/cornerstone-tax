@@ -284,6 +284,23 @@ RSpec.describe Payroll::StaffTimeHistoryExporter do
       expect(chunks.map { |chunk| [ chunk["entries"].length, chunk["exports"].length ] }).to eq([ [ 5, 1 ], [ 0, 1 ], [ 0, 1 ] ])
     end
 
+    it "refuses an export that would need more than 10,000 chunks" do
+      now = Time.current
+      TimeEntry.insert_all(Array.new(10_000) do |i|
+        { user_id: alice.id, work_date: monday + 1, entry_method: "manual", status: "completed", hours: 0.25, approval_status: "approved",
+          work_version: 0, created_at: now, updated_at: now + i }
+      end)
+
+      expect { export(limits: { entries: 1 }) }.to raise_error(described_class::InvalidRange, /more than 10000 chunks/)
+    end
+
+    it "never ends a chunk before it holds an entry" do
+      chunks = export(limits: { entries: 1, practice_references: 0 })["chunks"]
+
+      expect(chunks.first["entries"]).not_to be_empty
+      expect(chunks.map { |chunk| chunk["entries"].length }).to eq([ 1, 1, 1, 1, 1 ])
+    end
+
     it "holds at most 2,000 entries in a chunk" do
       now = Time.current
       TimeEntry.insert_all(Array.new(2_001) do |i|
@@ -297,6 +314,58 @@ RSpec.describe Payroll::StaffTimeHistoryExporter do
     end
   end
 
+  describe "odd rows" do
+    let!(:unassigned) { entry(alice, monday, "09:00", "10:00", approval_status: nil) }
+    let!(:blank) { entry(alice, monday + 1, "09:00", "10:00") }
+    let!(:legacy) { entry(alice, monday + 2, "09:00", "10:00") }
+
+    it "counts a blank or unexpected approval status without failing, a blank one as none" do
+      blank.update_column(:approval_status, "")
+      legacy.update_column(:approval_status, "escalated")
+
+      expect(export["manifest"]["expected"]["by_approval_status"])
+        .to eq("approved" => 0, "pending" => 0, "denied" => 0, "none" => 2, "escalated" => 1)
+    end
+
+    it "refuses a negative break, naming the entry" do
+      legacy.update_column(:break_minutes, -15)
+
+      expect { export }.to raise_error(Payroll::CanonicalJson::Error, /time entry ##{legacy.id} has a negative break \(-15 minutes\)/)
+    end
+
+    it "keeps non-ASCII text, and the manifest's checksums, through a JSON round trip" do
+      client = Client.create!(first_name: "A", last_name: "A", client_type: "business", business_name: "Café 会計 😀")
+      tax_return = TaxReturn.create!(client: client, tax_year: 2025)
+      entry(alice, monday + 3, "09:00", "10:00", client: client, tax_return: tax_return)
+      alice.update!(email: "élodie@example.test")
+
+      payload = export
+      parsed = JSON.parse(JSON.generate(payload))
+
+      expect(parsed).to eq(payload)
+      expect(parsed["chunks"].flat_map { |chunk| chunk["practice_references"] }.sole["label"]).to include("Café 会計 😀")
+      expect(parsed["manifest"]["users"].sole["email"]).to eq("élodie@example.test")
+      expect(parsed["manifest"]["chunk_checksums"]).to eq(parsed["chunks"].map { |chunk| Payroll::CanonicalJson.checksum(chunk) })
+    end
+
+    it "doesn't load the saved exports' unused JSONB columns" do
+      ReportExport.create!(export_type: "payroll_time_summary", readiness_status: "complete", start_date: monday, end_date: monday + 6,
+                           checksum: "e" * 64, generated_at: Time.utc(2026, 3, 9), last_downloaded_at: Time.utc(2026, 3, 9),
+                           entry_snapshot: [ { "id" => 1 } ], filters: { "a" => 1 }, report_context: { "b" => 2 })
+      statements = []
+      subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, payload| statements << payload[:sql] }
+      begin
+        expect(export["chunks"].flat_map { |chunk| chunk["exports"] }.length).to eq(1)
+      ensure
+        ActiveSupport::Notifications.unsubscribe(subscriber)
+      end
+
+      sql = statements.find { |statement| statement.match?(/FROM "report_exports"/) }
+      expect(sql).to include('"report_exports"."public_id"')
+      expect(sql).not_to match(/entry_snapshot|"filters"|"issues"|report_context|employee_ids|\*/)
+    end
+  end
+
   describe "dates" do
     it "sends an empty range as one empty chunk" do
       payload = export
@@ -305,6 +374,12 @@ RSpec.describe Payroll::StaffTimeHistoryExporter do
       expect(payload["manifest"]).to include("chunk_count" => 1, "users" => [])
       expect(payload["manifest"]["expected"]).to eq("entries" => 0, "allocations" => 0, "exports" => 0, "practice_references" => 0, "recorded_minutes" => 0,
                                                     "by_approval_status" => { "approved" => 0, "pending" => 0, "denied" => 0, "none" => 0 })
+    end
+
+    it "doesn't look up the first and last work dates when both are given" do
+      expect(TimeEntry).not_to receive(:pick)
+
+      export
     end
 
     it "covers everything Tax recorded, through today, when no dates are given" do

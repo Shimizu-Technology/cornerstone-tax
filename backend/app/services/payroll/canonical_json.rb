@@ -56,15 +56,18 @@ module Payroll
       when true, false, nil then value
       when Integer then integer(value)
       when Float, BigDecimal then number(value)
-      when Date then value.iso8601
       when Time, ActiveSupport::TimeWithZone, DateTime then timestamp(value)
+      when Date then value.iso8601
       else raise Error, "#{value.class} can't be written to the export"
       end
     end
 
     # A time as UTC ISO 8601 to the second ("2026-03-02T22:00:00Z"), or nil.
     def timestamp(value)
-      value&.utc&.iso8601
+      return nil if value.nil?
+
+      # getutc leaves a plain Time as it was; utc would change it in place.
+      (value.respond_to?(:getutc) ? value.getutc : value.utc).iso8601
     end
 
     def text(value)
@@ -87,6 +90,9 @@ module Payroll
       return integer(decimal.to_i) if decimal.frac.zero?
 
       float = decimal.to_f
+      raise Error, "#{value} isn't a finite number" unless float.finite?
+      # More digits than a Float holds: JavaScript reads it as the whole number.
+      return integer(float.to_i) if (float % 1).zero?
       raise Error, "#{value} would be written in exponent form" if float.to_s.include?("e")
 
       float

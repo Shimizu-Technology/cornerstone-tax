@@ -25,6 +25,10 @@ module Payroll
     # How TimeEntriesController#audit_metadata_with_correction records the
     # reason given for changing exported time.
     CORRECTION_MARKER = "; correction reason: "
+    # What export_row reads; the snapshot, filters, issues, report context and
+    # employee list are heavy JSONB the export never uses.
+    EXPORT_COLUMNS = %i[id public_id export_type checksum state readiness_status protects_entries start_date end_date
+                        generated_at stale_at stale_reason entry_ids summary].freeze
 
     class InvalidRange < ArgumentError; end
 
@@ -59,7 +63,7 @@ module Payroll
       references = references_for(entries, entry_ids)
 
       entry_rows = entries.map { |entry| CanonicalJson.normalize(entry_row(entry, corrections[entry.id])) }
-      export_rows = ReportExport.where("start_date <= ? AND end_date >= ?", range.end, range.begin).order(:id)
+      export_rows = ReportExport.where("start_date <= ? AND end_date >= ?", range.end, range.begin).select(*EXPORT_COLUMNS).order(:id)
                                 .map { |export| CanonicalJson.normalize(export_row(export)) }
       reference_rows = references.map { |row| CanonicalJson.normalize(row) }
 
@@ -95,6 +99,8 @@ module Payroll
 
     # Without dates, everything Tax has recorded, through today (Guam time).
     def resolve_range
+      return @start_date..@end_date if @start_date && @end_date
+
       today = Time.current.in_time_zone(TimeClockService::BUSINESS_TIMEZONE).to_date
       first, last = TimeEntry.pick(Arel.sql("MIN(work_date)"), Arel.sql("MAX(work_date)"))
       finish = @end_date || [ last, today, @start_date ].compact.max
@@ -103,6 +109,8 @@ module Payroll
     end
 
     def entry_row(entry, correction)
+      raise CanonicalJson::Error, "time entry ##{entry.id} has a negative break (#{entry.break_minutes} minutes); correct it in Tax before exporting" if entry.break_minutes&.negative?
+
       row = {
         "id" => entry.id,
         "work_version" => entry.work_version,
@@ -173,6 +181,7 @@ module Payroll
     def corrections_for(entry_ids)
       logs = AuditLog.where(auditable_type: "TimeEntry", auditable_id: entry_ids, action: "updated")
                      .where("metadata LIKE ?", "%#{AuditLog.sanitize_sql_like(CORRECTION_MARKER)}%")
+                     .select(:id, :auditable_id, :user_id, :metadata, :created_at)
                      .order(:auditable_id, :created_at, :id).to_a
       emails = User.where(id: logs.filter_map(&:user_id).uniq).pluck(:id, :email).to_h
       logs.group_by(&:auditable_id).transform_values do |entry_logs|
@@ -212,7 +221,8 @@ module Payroll
       current = new_slice
       entry_rows.each do |entry|
         refs = references_by_entry.fetch(entry["id"], [])
-        if current["entries"].length >= limits[:entries] || current["practice_references"].length + refs.length > limits[:practice_references]
+        if current["entries"].any? &&
+           (current["entries"].length >= limits[:entries] || current["practice_references"].length + refs.length > limits[:practice_references])
           slices << current
           current = new_slice
         end
@@ -240,8 +250,8 @@ module Payroll
     end
 
     def expected(entry_rows, export_rows, reference_rows)
-      by_status = APPROVAL_STATES.index_with(0)
-      entry_rows.each { |row| by_status[row["approval_status"] || "none"] += 1 }
+      by_status = Hash.new(0).merge(APPROVAL_STATES.index_with(0))
+      entry_rows.each { |row| by_status[row["approval_status"].presence || "none"] += 1 }
       {
         "entries" => entry_rows.length,
         "allocations" => entry_rows.sum { |row| row["allocations"].length },
@@ -256,7 +266,7 @@ module Payroll
     # Tax users with time in the export, with their role as of now.
     def users_for(entries)
       User.where(id: entries.filter_map(&:user_id).uniq).order(:id).pluck(:id, :role, :email)
-          .map { |id, role, email| { "id" => id, "role" => role, "email" => email } }
+          .map { |id, role, email| CanonicalJson.normalize("id" => id, "role" => role, "email" => email) }
     end
   end
 end

@@ -11,11 +11,12 @@ namespace :tax_payroll do
   task export_staff_time_history: :environment do
     output = ENV["OUTPUT"].to_s.strip
     abort "OUTPUT is required (the JSON file to write)" if output.empty?
-    abort "#{output} already exists; choose a new file name" if File.exist?(output)
+    abort "#{output} already exists; choose a new file name" if File.exist?(output) || File.symlink?(output)
+    abort "#{File.dirname(output)} isn't a directory; create it or choose another OUTPUT" unless Dir.exist?(File.dirname(output))
 
     begin
       payload = Payroll::StaffTimeHistoryExporter.new(start_date: ENV["START_DATE"].presence, end_date: ENV["END_DATE"].presence).call
-    rescue Payroll::StaffTimeHistoryExporter::InvalidRange => e
+    rescue Payroll::StaffTimeHistoryExporter::InvalidRange, Payroll::CanonicalJson::Error => e
       abort e.message
     end
 
@@ -24,8 +25,17 @@ namespace :tax_payroll do
     temp = "#{output}.#{Process.pid}.tmp"
     begin
       File.open(temp, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |file| file.write(JSON.generate(payload)) }
-      # link refuses an existing name, so nothing is ever overwritten.
-      File.link(temp, output)
+      begin
+        # link refuses an existing name, so nothing is ever overwritten.
+        File.link(temp, output)
+      rescue Errno::EEXIST
+        abort "#{output} already exists; choose a new file name"
+      rescue Errno::EPERM, Errno::EXDEV, NotImplementedError
+        # A file system without hard links: move it, after checking again.
+        abort "#{output} already exists; choose a new file name" if File.exist?(output) || File.symlink?(output)
+
+        FileUtils.mv(temp, output)
+      end
     ensure
       FileUtils.rm_f(temp)
     end
