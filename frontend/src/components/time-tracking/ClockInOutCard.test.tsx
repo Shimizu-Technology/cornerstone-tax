@@ -248,3 +248,38 @@ describe('ClockInOutCard without a shift', () => {
     expect(screen.queryByText(/manager approval/)).not.toBeInTheDocument()
   })
 })
+
+describe('ClockInOutCard after a move to Payroll', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    apiMock.getServiceTypes.mockResolvedValue({ data: { service_types: serviceTypes } })
+    apiMock.getClientOptions.mockResolvedValue({ data: { clients: [] } })
+    apiMock.getWorkLineSuggestions.mockResolvedValue({ data: { suggestions: [] } })
+  })
+
+  it('does not offer a new Tax clock-in', async () => {
+    apiMock.getClockStatus.mockResolvedValue({ data: { ...clockedIn, clocked_in: false, status: null, entry_id: null, clock_in_at: null, can_clock_in: true, clock_in_blocked_reason: null } })
+    render(<ClockInOutCard movedToPayroll />)
+
+    expect(await screen.findByText(/clock in from cornerstone payroll/i)).toBeInTheDocument()
+    for (const button of screen.getAllByRole('button', { name: /^Clock In/ })) expect(button).toBeDisabled()
+  })
+
+  it('still lets an open shift be ended', async () => {
+    apiMock.getClockStatus.mockResolvedValue({ data: clockedIn })
+    render(<ClockInOutCard movedToPayroll />)
+
+    const [clockOut] = await screen.findAllByRole('button', { name: /Clock Out/ })
+    expect(clockOut).toBeEnabled()
+    expect(screen.queryByText(/clock in from cornerstone payroll/i)).not.toBeInTheDocument()
+  })
+
+  it('keeps the normal clock-in for workers who have not moved', async () => {
+    apiMock.getClockStatus.mockResolvedValue({ data: { ...clockedIn, clocked_in: false, status: null, entry_id: null, clock_in_at: null, can_clock_in: true, clock_in_blocked_reason: null } })
+    render(<ClockInOutCard />)
+
+    const buttons = await screen.findAllByRole('button', { name: /^Clock In/ })
+    for (const button of buttons) expect(button).toBeEnabled()
+    expect(screen.queryByText(/clock in from cornerstone payroll/i)).not.toBeInTheDocument()
+  })
+})

@@ -4,6 +4,8 @@ import { api } from '../../lib/api'
 import type { Schedule, TimeEntry } from '../../lib/api'
 import QuickCreateClientModal from '../../components/admin/QuickCreateClientModal'
 import WhosWorking from '../../components/time-tracking/WhosWorking'
+import PayrollTimeHandoffNotice from '../../components/time-tracking/PayrollTimeHandoffNotice'
+import { useTimekeepingHandoff } from '../../components/time-tracking/useTimekeepingHandoff'
 import { SkeletonStats, SkeletonCard, SkeletonTimeEntry } from '../../components/ui/Skeleton'
 import { FadeUp, StaggerContainer, StaggerItem } from '../../components/ui/MotionComponents'
 import { workCategoryText } from '../../lib/timeEntryWork'
@@ -44,6 +46,7 @@ const getLocalDateString = (date: Date = new Date()): string => {
 }
 
 export default function Dashboard() {
+  const handoff = useTimekeepingHandoff()
   useEffect(() => { document.title = 'Dashboard | Cornerstone Admin' }, [])
 
   const navigate = useNavigate()
@@ -202,6 +205,8 @@ export default function Dashboard() {
           New Client
         </button>
       </div>
+
+      <PayrollTimeHandoffNotice status={handoff} />
 
       <QuickCreateClientModal
         isOpen={showCreateModal}

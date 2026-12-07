@@ -102,6 +102,7 @@ module Api
 
         entry_owner = resolve_entry_owner
         return unless entry_owner
+        return if render_moved_to_payroll_for(entry_owner, time_entry_params[:work_date])
 
         @time_entry = entry_owner.time_entries.build(time_entry_params.except(:user_id, :breaks, :work_lines))
         @time_entry.entry_method = "manual"
@@ -157,6 +158,11 @@ module Api
           message = @time_entry.locked? ? "This time entry is locked and cannot be edited" : "You can only edit your own time entries"
           return render json: { error: message }, status: :forbidden
         end
+
+        # Corrections to time from before the move stay allowed; moving an
+        # entry onto, or editing one on, a moved day is refused.
+        return if render_moved_to_payroll_for(@time_entry.user, target_work_date, @time_entry.work_date,
+                                              message: UserTimekeepingHandoff::EDIT_MOVED_MESSAGE)
 
         return unless require_correction_reason_for_exported_entry!
 
@@ -331,6 +337,8 @@ module Api
 
         entry = TimeClockService.clock_in(user: target_user, admin_override_by: admin_override)
         render json: { time_entry: serialize_time_entry(eager_reload(entry)) }, status: :created
+      rescue TimeClockService::MovedToPayrollError => e
+        render_moved_to_payroll(e.moved_on, message: e.message)
       rescue TimeClockService::ClockError => e
         render json: { error: e.message }, status: :unprocessable_entity
       end
@@ -1262,6 +1270,33 @@ module Api
         end
 
         user
+      end
+
+      # 409 for new Tax time on or after a worker's Payroll handoff date.
+      # Only active while PAYROLL_TIME_HANDOFF_ENABLED is on and the worker has
+      # a recorded handoff; returns true when it rendered the refusal.
+      def render_moved_to_payroll_for(user, *dates, message: UserTimekeepingHandoff::MOVED_MESSAGE)
+        handoff = UserTimekeepingHandoff.active_for(user)
+        return false unless handoff
+
+        blocked = dates.any? do |value|
+          handoff.blocks_work_date?(Date.parse(value.to_s)) if value.present?
+        rescue Date::Error
+          false
+        end
+        return false unless blocked
+
+        render_moved_to_payroll(handoff.moved_on, message: message)
+        true
+      end
+
+      def render_moved_to_payroll(moved_on, message:)
+        render json: {
+          error: message,
+          code: UserTimekeepingHandoff::MOVED_CODE,
+          moved_on: moved_on.iso8601,
+          payroll_clock_url: PayrollTimeHandoff.clock_url
+        }, status: :conflict
       end
 
       def period_locked_for_date?(date)

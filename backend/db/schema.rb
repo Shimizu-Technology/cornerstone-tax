@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -636,6 +636,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.index ["tax_return_id"], name: "index_transmittals_on_tax_return_id"
   end
 
+  create_table "user_timekeeping_handoffs", force: :cascade do |t|
+    t.bigint "user_id", null: false
+    t.date "moved_on", null: false
+    t.bigint "moved_by_user_id"
+    t.text "note"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["moved_by_user_id"], name: "index_user_timekeeping_handoffs_on_moved_by_user_id"
+    t.index ["moved_on"], name: "index_user_timekeeping_handoffs_on_moved_on"
+    t.index ["user_id"], name: "index_user_timekeeping_handoffs_on_user_id", unique: true
+    t.check_constraint "length(note) <= 2000", name: "check_user_timekeeping_handoffs_note_length"
+  end
+
   create_table "users", force: :cascade do |t|
     t.string "clerk_id", null: false
     t.bigint "client_id"
@@ -773,6 +786,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
   add_foreign_key "transmittals", "clients"
   add_foreign_key "transmittals", "tax_returns"
   add_foreign_key "transmittals", "users", column: "created_by_id"
+  add_foreign_key "user_timekeeping_handoffs", "users", column: "moved_by_user_id", on_delete: :nullify
+  add_foreign_key "user_timekeeping_handoffs", "users", on_delete: :restrict
   add_foreign_key "users", "clients"
   add_foreign_key "users", "users", column: "terminated_by_id"
   add_foreign_key "workflow_events", "tax_returns"
