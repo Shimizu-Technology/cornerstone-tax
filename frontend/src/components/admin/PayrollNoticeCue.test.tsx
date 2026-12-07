@@ -207,6 +207,33 @@ describe('Notice Response creation modal', () => {
     await waitFor(() => expect(apiMocks.createTaxReturn).toHaveBeenCalledTimes(1))
     expect(apiMocks.createTaxReturn.mock.calls[0][0]).toMatchObject({ return_type: 'business', form_type: '1040' })
   })
+
+  it('restores the 1120S business default when switching away from Notice Response without editing', async () => {
+    apiMocks.getPayrollNoticeDestination.mockResolvedValue({ data: { enabled: false, url: null } })
+    apiMocks.createTaxReturn.mockResolvedValue({ data: { tax_return: { id: 57 } } })
+    renderModal()
+
+    fireEvent.change(returnTypeSelect(), { target: { value: 'notice' } })
+    expect(screen.getByPlaceholderText('e.g. CP2000 · #12345, GRT Notice')).toHaveValue('')
+
+    fireEvent.change(returnTypeSelect(), { target: { value: 'business' } })
+    expect(screen.getByPlaceholderText(/1040, 1120S/)).toHaveValue('1120S')
+
+    fireEvent.click(screen.getByRole('button', { name: /create tax return/i }))
+    await waitFor(() => expect(apiMocks.createTaxReturn).toHaveBeenCalledTimes(1))
+    expect(apiMocks.createTaxReturn.mock.calls[0][0]).toMatchObject({ return_type: 'business', form_type: '1120S' })
+  })
+
+  it('preserves a typed notice value when switching back from Notice Response', () => {
+    apiMocks.getPayrollNoticeDestination.mockResolvedValue({ data: { enabled: false, url: null } })
+    renderModal()
+
+    fireEvent.change(returnTypeSelect(), { target: { value: 'notice' } })
+    fireEvent.change(screen.getByPlaceholderText('e.g. CP2000 · #12345, GRT Notice'), { target: { value: 'CP2000' } })
+    fireEvent.change(returnTypeSelect(), { target: { value: 'business' } })
+
+    expect(screen.getByPlaceholderText(/1040, 1120S/)).toHaveValue('CP2000')
+  })
 })
 
 describe('Tax return detail', () => {

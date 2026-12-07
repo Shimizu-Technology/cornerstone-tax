@@ -19,11 +19,15 @@ RSpec.describe PayrollNoticeDestination do
     original.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
   end
 
-  before { allow(Rails).to receive(:cache).and_return(memory_cache) }
+  before do
+    allow(Rails).to receive(:cache).and_return(memory_cache)
+    allow(Resolv).to receive(:getaddresses).and_return([ "203.0.113.10" ])
+  end
 
   def stub_http(code:)
     http = instance_double(Net::HTTP)
     allow(Net::HTTP).to receive(:new).and_return(http)
+    allow(http).to receive(:ipaddr=)
     allow(http).to receive(:use_ssl=)
     allow(http).to receive(:verify_mode=)
     allow(http).to receive(:open_timeout=)
@@ -317,6 +321,34 @@ RSpec.describe PayrollNoticeDestination do
       stub_http(code: 200)
 
       expect(described_class.current).to eq(enabled: false, url: nil)
+    end
+
+    it "rejects hostnames resolving to private or loopback addresses before connecting" do
+      %w[10.0.0.5 127.0.0.1 ::1 ::ffff:169.254.169.254].each do |addr|
+        memory_cache.clear
+        allow(Resolv).to receive(:getaddresses).with("payroll.example.com").and_return([ addr ])
+        expect(Net::HTTP).not_to receive(:new)
+
+        expect(described_class.current).to eq(enabled: false, url: nil)
+      end
+    end
+
+    it "pins the resolved public IP on Net::HTTP while preserving hostname TLS verification" do
+      http = stub_http(code: 200)
+
+      expect(described_class.current).to eq(enabled: true, url: destination)
+      expect(Net::HTTP).to have_received(:new).with("payroll.example.com", 443)
+      expect(http).to have_received(:ipaddr=).with("203.0.113.10")
+      expect(http).to have_received(:verify_mode=).with(OpenSSL::SSL::VERIFY_PEER)
+    end
+
+    it "passes bracket-free IPv6 literals to Net::HTTP while returning the bracketed link" do
+      ENV["PAYROLL_APP_URL"] = "https://[2606:4700:4700::1111]"
+      http = stub_http(code: 200)
+
+      expect(described_class.current).to eq(enabled: true, url: "https://[2606:4700:4700::1111]/app/agency-notices")
+      expect(Net::HTTP).to have_received(:new).with("2606:4700:4700::1111", 443)
+      expect(http).to have_received(:ipaddr=).with("2606:4700:4700::1111")
     end
   end
 end

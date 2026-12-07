@@ -3,6 +3,7 @@
 require "ipaddr"
 require "net/http"
 require "openssl"
+require "resolv"
 require "timeout"
 require "uri"
 
@@ -68,11 +69,31 @@ class PayrollNoticeDestination
       bare = host.delete_prefix("[").delete_suffix("]")
       return false if bare == "localhost" || bare.end_with?(".localhost")
 
-      ip = IPAddr.new(bare)
-      ip = ip.native if ip.ipv4_mapped?
-      !(ip.loopback? || ip.link_local? || ip.private? || ip.to_i.zero?)
+      public_ip?(bare)
     rescue IPAddr::InvalidAddressError
       true
+    end
+
+    def public_ip?(address)
+      ip = IPAddr.new(address)
+      ip = ip.native if ip.ipv4_mapped?
+      !(ip.loopback? || ip.link_local? || ip.private? || ip.to_i.zero?)
+    end
+
+    def resolve_public_ip(hostname)
+      begin
+        return public_ip?(hostname) ? hostname : nil
+      rescue IPAddr::InvalidAddressError
+        # Hostname, not an IP literal — resolve and verify every address.
+      end
+
+      addresses = Resolv.getaddresses(hostname)
+      return nil if addresses.empty?
+      return nil unless addresses.all? { |addr| public_ip?(addr) }
+
+      addresses.first
+    rescue IPAddr::InvalidAddressError, Resolv::ResolvError
+      nil
     end
 
     def reachable?(url)
@@ -89,17 +110,23 @@ class PayrollNoticeDestination
     # redirect to sign-in) means the destination is up. Redirects aren't followed.
     def probe(url)
       uri = URI.parse(url)
-      http = Net::HTTP.new(uri.host, uri.port)
-      secure = uri.scheme == "https"
-      http.use_ssl = secure
-      http.verify_mode = OpenSSL::SSL::VERIFY_PEER if secure
-      http.open_timeout = OPEN_TIMEOUT_SECONDS
-      http.read_timeout = READ_TIMEOUT_SECONDS
-      http.write_timeout = WRITE_TIMEOUT_SECONDS
-      http.max_retries = 0
-
+      hostname = uri.hostname
       started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
       response = Timeout.timeout(TOTAL_TIMEOUT_SECONDS) do
+        resolved_ip = Rails.env.development? ? nil : resolve_public_ip(hostname)
+        return false if !Rails.env.development? && resolved_ip.nil?
+
+        http = Net::HTTP.new(hostname, uri.port)
+        http.ipaddr = resolved_ip if resolved_ip
+        secure = uri.scheme == "https"
+        http.use_ssl = secure
+        http.verify_mode = OpenSSL::SSL::VERIFY_PEER if secure
+        http.open_timeout = OPEN_TIMEOUT_SECONDS
+        http.read_timeout = READ_TIMEOUT_SECONDS
+        http.write_timeout = WRITE_TIMEOUT_SECONDS
+        http.max_retries = 0
+
         http.request(Net::HTTP::Get.new(uri.request_uri, "Accept" => "text/html"))
       end
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at
