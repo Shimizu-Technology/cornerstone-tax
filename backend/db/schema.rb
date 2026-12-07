@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -73,6 +73,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
     t.index ["client_id", "service_type_id"], name: "index_client_service_types_on_client_id_and_service_type_id", unique: true
     t.index ["client_id"], name: "index_client_service_types_on_client_id"
     t.index ["service_type_id"], name: "index_client_service_types_on_service_type_id"
+  end
+
+  create_table "client_status_events", force: :cascade do |t|
+    t.bigint "client_id", null: false
+    t.string "kind", null: false
+    t.datetime "effective_at", null: false
+    t.bigint "merged_into_client_id"
+    t.bigint "actor_user_id"
+    t.datetime "created_at", null: false
+    t.index ["actor_user_id"], name: "index_client_status_events_on_actor_user_id"
+    t.index ["client_id", "effective_at", "id"], name: "idx_client_status_events_client_history"
+    t.index ["merged_into_client_id"], name: "index_client_status_events_on_merged_into_client_id"
+    t.check_constraint "(kind::text = 'merged'::text) = (merged_into_client_id IS NOT NULL) AND merged_into_client_id IS DISTINCT FROM client_id", name: "client_status_events_merge_target_check"
+    t.check_constraint "kind::text = ANY (ARRAY['archived'::character varying, 'unarchived'::character varying, 'merged'::character varying]::text[])", name: "client_status_events_kind_check"
   end
 
   create_table "clients", force: :cascade do |t|
@@ -674,6 +688,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
   add_foreign_key "client_operation_assignments", "users", column: "created_by_id"
   add_foreign_key "client_service_types", "clients"
   add_foreign_key "client_service_types", "service_types"
+  add_foreign_key "client_status_events", "clients", column: "merged_into_client_id", on_delete: :restrict
+  add_foreign_key "client_status_events", "clients", on_delete: :restrict
+  add_foreign_key "client_status_events", "users", column: "actor_user_id", on_delete: :nullify
   add_foreign_key "daily_tasks", "clients"
   add_foreign_key "daily_tasks", "service_types"
   add_foreign_key "daily_tasks", "tax_returns"

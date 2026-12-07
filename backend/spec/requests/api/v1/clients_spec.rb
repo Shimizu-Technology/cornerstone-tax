@@ -183,6 +183,7 @@ RSpec.describe "Api::V1::Clients", type: :request do
       body = JSON.parse(response.body, symbolize_names: true)
       expect(body[:client][:id]).to eq(client.id)
       expect(client.reload).to be_archived
+      expect(client.status_events.sole).to have_attributes(kind: "archived", actor_user_id: staff_user.id, merged_into_client_id: nil)
 
       log = AuditLog.where(auditable: client).sole
       expect(log).to have_attributes(action: "archived", user_id: staff_user.id, metadata: "Archived Archive Me")
@@ -196,7 +197,41 @@ RSpec.describe "Api::V1::Clients", type: :request do
 
       expect(response).to have_http_status(:ok)
       expect(client.reload).not_to be_archived
+      expect(client.status_events.chronological.map(&:kind)).to eq(%w[archived unarchived])
       expect(AuditLog.where(auditable: client).sole).to have_attributes(action: "unarchived", user_id: staff_user.id)
+    end
+
+    it "does nothing, and writes no second event or audit row, when archiving twice" do
+      client.archive!
+      archived_at = client.reload.archived_at
+
+      post "/api/v1/clients/#{client.id}/archive", headers: auth_headers_for(staff_user)
+
+      expect(response).to have_http_status(:ok)
+      expect(client.reload.archived_at).to eq(archived_at)
+      expect(client.status_events.count).to eq(1)
+      expect(AuditLog.where(auditable: client)).to be_empty
+    end
+
+    it "keeps a merged client merged when its archive is requested again" do
+      survivor = Client.create!(first_name: "Sur", last_name: "Vivor", client_type: "business", business_name: "Survivor Co")
+      client.archive!(merged_into: survivor)
+
+      post "/api/v1/clients/#{client.id}/archive", headers: auth_headers_for(staff_user)
+
+      expect(response).to have_http_status(:ok)
+      expect(client.status_events.chronological.map(&:kind)).to eq(%w[merged])
+      expect(AuditLog.where(auditable: client)).to be_empty
+      row = Payroll::WorkChoicesBuilder.new.call[:clients].find { |c| c[:id] == client.id }
+      expect(row).to include(status: "merged", merged_into_client_id: survivor.id, current_client_id: survivor.id)
+    end
+
+    it "does nothing, and writes no event or audit row, when unarchiving an active client" do
+      post "/api/v1/clients/#{client.id}/unarchive", headers: auth_headers_for(staff_user)
+
+      expect(response).to have_http_status(:ok)
+      expect(client.status_events).to be_empty
+      expect(AuditLog.where(auditable: client)).to be_empty
     end
 
     it "leaves the client active when the audit row can't be written" do

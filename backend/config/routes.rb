@@ -195,6 +195,7 @@ Rails.application.routes.draw do
       namespace :payroll do
         resource :time_summary, only: [ :show ], controller: :time_summaries
         resource :work_hours, only: [ :show ], controller: :work_hours
+        resource :work_choices, only: [ :show ], controller: :work_choices
       end
 
       # Admin-only routes

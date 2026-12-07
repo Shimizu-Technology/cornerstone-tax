@@ -246,8 +246,10 @@ module Api
         end
         # One transaction: a failed audit write must not leave the client archived.
         Client.transaction do
-          client.archive!
-          AuditLog.log(auditable: client, action: "archived", user: current_user, metadata: "Archived #{client.full_name}")
+          # A repeat archive changes nothing, so it leaves no second audit row.
+          if client.archive!(actor: current_user)
+            AuditLog.log(auditable: client, action: "archived", user: current_user, metadata: "Archived #{client.full_name}")
+          end
         end
 
         render json: { client: client_detail(client.reload) }
@@ -257,8 +259,9 @@ module Api
       def unarchive
         client = Client.find(params[:id])
         Client.transaction do
-          client.unarchive!
-          AuditLog.log(auditable: client, action: "unarchived", user: current_user, metadata: "Unarchived #{client.full_name}")
+          if client.unarchive!(actor: current_user)
+            AuditLog.log(auditable: client, action: "unarchived", user: current_user, metadata: "Unarchived #{client.full_name}")
+          end
         end
 
         render json: { client: client_detail(client.reload) }
