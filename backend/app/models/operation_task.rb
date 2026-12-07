@@ -14,6 +14,7 @@ class OperationTask < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validate :evidence_is_present_when_required
   validate :prerequisites_must_be_done_for_forward_progress
+  validate :cannot_write_payroll_task_when_retired
 
   scope :ordered, -> { order(:position, :id) }
   scope :for_assignee, ->(user_id) { where(assigned_to_id: user_id) }
@@ -25,6 +26,14 @@ class OperationTask < ApplicationRecord
 
   def done?
     status == "done"
+  end
+
+  def payroll?
+    operation_cycle&.payroll? || false
+  end
+
+  def payroll_checklist_read_only?
+    payroll? && (client&.payroll_checklist_retired? || false)
   end
 
   def prerequisite_tasks
@@ -66,5 +75,12 @@ class OperationTask < ApplicationRecord
     return if unmet_prerequisite_tasks.none?
 
     errors.add(:status, "cannot be updated until prerequisites are completed")
+  end
+
+  def cannot_write_payroll_task_when_retired
+    return unless payroll? && client_id.present?
+    return unless ClientPayrollChecklistRetirement.exists?(client_id: client_id)
+
+    errors.add(:base, ClientPayrollChecklistRetirement::RETIRED_ERROR_MESSAGE)
   end
 end

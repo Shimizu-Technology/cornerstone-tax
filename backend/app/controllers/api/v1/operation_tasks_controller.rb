@@ -3,6 +3,8 @@
 module Api
   module V1
     class OperationTasksController < BaseController
+      include PayrollChecklistRetirable
+
       before_action :authenticate_user!
       before_action :require_staff!
       before_action :set_task, only: [ :update, :complete, :reopen ]
@@ -29,22 +31,70 @@ module Api
 
       # PATCH /api/v1/operation_tasks/:id
       def update
-        previous = snapshot(@task)
-
-        if @task.update(operation_task_params)
-          unless normalize_completion_fields!
-            return render json: { error: @task.errors.full_messages.join(", ") }, status: :unprocessable_entity
-          end
-
-          log_update(previous, @task)
-          render json: { operation_task: serialize_task(@task) }
+        if @task.payroll?
+          outcome = with_payroll_write_fence(@task.client) { perform_update }
+          return if performed?
         else
-          render json: { error: @task.errors.full_messages.join(", ") }, status: :unprocessable_entity
+          outcome = perform_update
+        end
+
+        if outcome[:ok]
+          render json: { operation_task: serialize_task(@task.reload) }
+        else
+          render json: { error: outcome[:error] }, status: :unprocessable_entity
         end
       end
 
       # POST /api/v1/operation_tasks/:id/complete
       def complete
+        if @task.payroll?
+          outcome = with_payroll_write_fence(@task.client) { perform_complete }
+          return if performed?
+        else
+          outcome = perform_complete
+        end
+
+        if outcome[:ok]
+          render json: { operation_task: serialize_task(@task.reload) }
+        else
+          render json: { error: outcome[:error] }, status: :unprocessable_entity
+        end
+      end
+
+      # POST /api/v1/operation_tasks/:id/reopen
+      def reopen
+        if @task.payroll?
+          outcome = with_payroll_write_fence(@task.client) { perform_reopen }
+          return if performed?
+        else
+          outcome = perform_reopen
+        end
+
+        if outcome[:ok]
+          render json: { operation_task: serialize_task(@task.reload) }
+        else
+          render json: { error: outcome[:error] }, status: :unprocessable_entity
+        end
+      end
+
+      private
+
+      def perform_update
+        previous = snapshot(@task)
+
+        if @task.update(operation_task_params)
+          unless normalize_completion_fields!
+            return { ok: false, error: @task.errors.full_messages.join(", ") }
+          end
+
+          log_update(previous, @task)
+          { ok: true }
+        else
+          { ok: false, error: @task.errors.full_messages.join(", ") }
+        end
+      end
+
+      def perform_complete
         previous = snapshot(@task)
         @task.assign_attributes(
           status: "done",
@@ -55,34 +105,32 @@ module Api
 
         if @task.save
           log_update(previous, @task, metadata: "Marked task done")
-          render json: { operation_task: serialize_task(@task) }
+          { ok: true }
         else
-          render json: { error: @task.errors.full_messages.join(", ") }, status: :unprocessable_entity
+          { ok: false, error: @task.errors.full_messages.join(", ") }
         end
       end
 
-      # POST /api/v1/operation_tasks/:id/reopen
-      def reopen
+      def perform_reopen
         previous = snapshot(@task)
         @task.assign_attributes(status: "not_started", completed_at: nil, completed_by: nil)
 
         if @task.save
           log_update(previous, @task, metadata: "Reopened task")
-          render json: { operation_task: serialize_task(@task) }
+          { ok: true }
         else
-          render json: { error: @task.errors.full_messages.join(", ") }, status: :unprocessable_entity
+          { ok: false, error: @task.errors.full_messages.join(", ") }
         end
       end
-
-      private
 
       def set_task
         @task = OperationTask.includes(
           :assigned_to,
           :completed_by,
           :operation_template_task,
+          { client: :payroll_checklist_retirement },
           { linked_time_entry: :user },
-          { operation_cycle: [:operation_template, { operation_tasks: :operation_template_task }] }
+          { operation_cycle: [ :operation_template, { operation_tasks: :operation_template_task } ] }
         ).find(params[:id])
       end
 
@@ -90,11 +138,11 @@ module Api
         tasks = OperationTask.includes(
           :assigned_to,
           :completed_by,
-          :client,
           :operation_template_task,
+          { client: :payroll_checklist_retirement },
           { linked_time_entry: :user },
-          { operation_cycle: [:operation_template, { operation_tasks: :operation_template_task }] }
-        ).ordered
+          { operation_cycle: [ :operation_template, { operation_tasks: :operation_template_task } ] }
+        ).joins(operation_cycle: :operation_template).ordered
 
         tasks = tasks.where(status: params[:status]) if params[:status].present?
         tasks = tasks.where(assigned_to_id: params[:assigned_to_id]) if params[:assigned_to_id].present?
@@ -110,7 +158,15 @@ module Api
         end
 
         if params[:include_done] != "true"
-          tasks = tasks.where.not(status: "done")
+          tasks = tasks
+            .where.not(status: "done")
+            .where(
+              "operation_templates.category != 'payroll' OR (" \
+              "operation_cycles.status != 'cancelled' AND NOT EXISTS (" \
+              "SELECT 1 FROM client_payroll_checklist_retirements cpcr " \
+              "WHERE cpcr.client_id = operation_tasks.client_id" \
+              "))"
+            )
         end
 
         tasks
@@ -202,6 +258,8 @@ module Api
           operation_cycle_id: task.operation_cycle_id,
           cycle_label: task.operation_cycle&.cycle_label,
           operation_template_name: task.operation_cycle&.operation_template&.name,
+          operation_template_category: task.operation_cycle&.operation_template&.category,
+          read_only: task.payroll_checklist_read_only?,
           operation_template_task_id: task.operation_template_task_id,
           client_id: task.client_id,
           client_name: task.client&.full_name,

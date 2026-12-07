@@ -31,8 +31,8 @@ class AutoGenerateOperationCyclesService
 
       if result.success?
         @generated_count += 1
-      elsif result.duplicate?
-        # Duplicate period generation is expected and treated as idempotent skip
+      elsif result.duplicate? || result.retired?
+        # Duplicate period generation and retired payroll checklists are idempotent skips
         @skipped_count += 1
       else
         @errors << "Assignment #{assignment.id}: #{result.errors.join(', ')}"
@@ -50,6 +50,12 @@ class AutoGenerateOperationCyclesService
       .where(assignment_status: "active", auto_generate: true)
       .joins(:operation_template)
       .where(operation_templates: { is_active: true, auto_generate: true })
+      .where(
+        "operation_templates.category != 'payroll' OR NOT EXISTS (" \
+        "SELECT 1 FROM client_payroll_checklist_retirements cpcr " \
+        "WHERE cpcr.client_id = client_operation_assignments.client_id" \
+        ")"
+      )
       .where("starts_on IS NULL OR starts_on <= ?", @run_date)
       .where("ends_on IS NULL OR ends_on >= ?", @run_date)
   end

@@ -13,9 +13,18 @@ class ClientOperationAssignment < ApplicationRecord
   validates :operation_template_id, uniqueness: { scope: :client_id }
   validate :date_range_is_valid
   validate :excluded_template_tasks_belong_to_template, if: :should_validate_excluded_template_tasks?
+  validate :cannot_write_payroll_assignment_when_retired
 
   scope :active, -> { where(assignment_status: "active") }
   scope :paused, -> { where(assignment_status: "paused") }
+
+  def payroll?
+    operation_template&.payroll? || false
+  end
+
+  def payroll_retired?
+    payroll? && (client&.payroll_checklist_retired? || false)
+  end
 
   private
 
@@ -39,5 +48,12 @@ class ClientOperationAssignment < ApplicationRecord
 
   def should_validate_excluded_template_tasks?
     will_save_change_to_excluded_template_task_ids? || new_record?
+  end
+
+  def cannot_write_payroll_assignment_when_retired
+    return unless payroll? && client_id.present?
+    return unless ClientPayrollChecklistRetirement.exists?(client_id: client_id)
+
+    errors.add(:base, ClientPayrollChecklistRetirement::RETIRED_ERROR_MESSAGE)
   end
 end

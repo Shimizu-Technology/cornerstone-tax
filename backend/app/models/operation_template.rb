@@ -15,9 +15,16 @@ class OperationTemplate < ApplicationRecord
   validates :category, inclusion: { in: CATEGORIES }
   validates :recurrence_interval, numericality: { greater_than: 0, only_integer: true }, allow_nil: true
   validate :custom_recurrence_requires_interval
+  validate :cannot_reclassify_payroll_template_for_retired_clients, on: :update
 
   scope :active, -> { where(is_active: true) }
   scope :ordered, -> { order(:name) }
+  scope :payroll, -> { where(category: "payroll") }
+  scope :non_payroll, -> { where.not(category: "payroll") }
+
+  def payroll?
+    category == "payroll"
+  end
 
   private
 
@@ -25,5 +32,18 @@ class OperationTemplate < ApplicationRecord
     return unless recurrence_type == "custom" && recurrence_interval.blank?
 
     errors.add(:recurrence_interval, "is required when recurrence type is custom")
+  end
+
+  def cannot_reclassify_payroll_template_for_retired_clients
+    return unless category_was == "payroll" && category != "payroll"
+
+    retired_client_ids = ClientPayrollChecklistRetirement.select(:client_id)
+    has_retired_references =
+      client_operation_assignments.where(client_id: retired_client_ids).exists? ||
+      operation_cycles.where(client_id: retired_client_ids).exists?
+
+    return unless has_retired_references
+
+    errors.add(:category, "cannot be changed from payroll while retired clients reference this template")
   end
 end

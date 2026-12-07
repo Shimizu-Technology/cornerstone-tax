@@ -65,6 +65,29 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.index ["operation_template_id"], name: "index_client_operation_assignments_on_operation_template_id"
   end
 
+  create_table "client_payroll_checklist_retirements", force: :cascade do |t|
+    t.bigint "client_id", null: false
+    t.bigint "retired_by_id"
+    t.datetime "retired_at", null: false
+    t.datetime "c03_verified_at", null: false
+    t.string "c03_verified_by", null: false
+    t.string "c03_verification_reference", null: false
+    t.string "payroll_company_id"
+    t.string "payroll_run_board_url"
+    t.jsonb "open_cycles_disposition", default: [], null: false
+    t.text "notes"
+    t.string "idempotency_key"
+    t.string "request_fingerprint"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["client_id"], name: "index_client_payroll_checklist_retirements_on_client_id", unique: true
+    t.index ["retired_at"], name: "index_client_payroll_checklist_retirements_on_retired_at"
+    t.index ["retired_by_id"], name: "index_client_payroll_checklist_retirements_on_retired_by_id"
+    t.check_constraint "(idempotency_key IS NULL) = (request_fingerprint IS NULL)", name: "check_cpcr_idempotency_pair"
+    t.check_constraint "length(btrim(c03_verification_reference::text)) > 0", name: "check_cpcr_c03_verification_reference_present"
+    t.check_constraint "length(btrim(c03_verified_by::text)) > 0", name: "check_cpcr_c03_verified_by_present"
+  end
+
   create_table "client_service_types", force: :cascade do |t|
     t.bigint "client_id", null: false
     t.datetime "created_at", null: false
@@ -686,6 +709,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
   add_foreign_key "client_operation_assignments", "clients"
   add_foreign_key "client_operation_assignments", "operation_templates"
   add_foreign_key "client_operation_assignments", "users", column: "created_by_id"
+  add_foreign_key "client_payroll_checklist_retirements", "clients"
+  add_foreign_key "client_payroll_checklist_retirements", "users", column: "retired_by_id"
   add_foreign_key "client_service_types", "clients"
   add_foreign_key "client_service_types", "service_types"
   add_foreign_key "client_status_events", "clients", column: "merged_into_client_id", on_delete: :restrict

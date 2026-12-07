@@ -8,6 +8,8 @@ module Api
     # the cycle belongs to a valid client). For multi-tenant isolation in the future,
     # add client-level permission checks to set_cycle.
     class OperationCyclesController < BaseController
+      include PayrollChecklistRetirable
+
       before_action :authenticate_user!
       before_action :require_staff!
       before_action :require_admin!, only: [ :generate ]
@@ -16,10 +18,11 @@ module Api
 
       # GET /api/v1/clients/:client_id/operation_cycles
       def index
+        retirement = ClientPayrollChecklistRetirement.includes(:retired_by).find_by(client_id: @client.id)
         cycles_scope = @client.operation_cycles.includes(:operation_template, :generated_by).recent_first
         cycles, meta = paginate_relation(cycles_scope)
         render json: {
-          operation_cycles: cycles.map { |cycle| serialize_cycle(cycle) },
+          operation_cycles: cycles.map { |cycle| serialize_cycle(cycle, retirement: retirement) },
           meta: meta
         }
       end
@@ -49,6 +52,8 @@ module Api
         result = service.call
         if result.success?
           render json: { operation_cycle: serialize_cycle(result.cycle, include_tasks: true) }, status: :created
+        elsif result.retired?
+          render_payroll_checklist_retired!(client: @client)
         else
           render json: { error: result.errors.join(", ") }, status: :unprocessable_entity
         end
@@ -58,7 +63,8 @@ module Api
 
       # GET /api/v1/operation_cycles/:id
       def show
-        render json: { operation_cycle: serialize_cycle(@cycle, include_tasks: true) }
+        retirement = ClientPayrollChecklistRetirement.includes(:retired_by).find_by(client_id: @cycle.client_id)
+        render json: { operation_cycle: serialize_cycle(@cycle, include_tasks: true, retirement: retirement) }
       end
 
       private
@@ -101,12 +107,14 @@ module Api
         Date.parse(raw)
       end
 
-      def serialize_cycle(cycle, include_tasks: false)
+      def serialize_cycle(cycle, include_tasks: false, retirement: nil)
+        payroll_read_only = cycle.operation_template&.payroll? && retirement.present?
         payload = {
           id: cycle.id,
           client_id: cycle.client_id,
           operation_template_id: cycle.operation_template_id,
           operation_template_name: cycle.operation_template&.name,
+          operation_template_category: cycle.operation_template&.category,
           client_operation_assignment_id: cycle.client_operation_assignment_id,
           period_start: cycle.period_start,
           period_end: cycle.period_end,
@@ -114,6 +122,9 @@ module Api
           cycle_label: cycle.cycle_label,
           generation_mode: cycle.generation_mode,
           status: cycle.status,
+          read_only: payroll_read_only,
+          payroll_checklist_retirement: payroll_read_only ? retirement.as_summary_json : nil,
+          cycle_disposition: payroll_read_only ? retirement.disposition_for_cycle(cycle.id) : nil,
           generated_at: cycle.generated_at&.iso8601,
           generated_by: cycle.generated_by ? {
             id: cycle.generated_by.id,
@@ -124,13 +135,15 @@ module Api
         }
 
         if include_tasks
-          payload[:tasks] = cycle.operation_tasks.ordered.map { |task| serialize_task(task) }
+          payload[:tasks] = cycle.operation_tasks.ordered.map do |task|
+            serialize_task(task, retirement: payroll_read_only ? retirement : nil)
+          end
         end
 
         payload
       end
 
-      def serialize_task(task)
+      def serialize_task(task, retirement: nil)
         {
           id: task.id,
           operation_cycle_id: task.operation_cycle_id,
@@ -146,6 +159,8 @@ module Api
           evidence_required: task.evidence_required,
           evidence_note: task.evidence_note,
           proof_url: task.proof_url,
+          read_only: retirement.present?,
+          handoff_disposition: retirement&.disposition_for_task(task.id),
           unmet_prerequisites: task.unmet_prerequisite_tasks.map do |dep_task|
             {
               id: dep_task.id,
