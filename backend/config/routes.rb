@@ -197,6 +197,7 @@ Rails.application.routes.draw do
         resource :time_summary, only: [ :show ], controller: :time_summaries
         resource :work_hours, only: [ :show ], controller: :work_hours
         resource :work_choices, only: [ :show ], controller: :work_choices
+        resource :staff_time_history, only: [ :show ], controller: :staff_time_histories
       end
 
       # Admin-only routes
