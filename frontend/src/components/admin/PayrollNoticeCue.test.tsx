@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -133,9 +134,11 @@ describe('Notice Response creation modal', () => {
 
   const renderModal = () =>
     render(
-      <MemoryRouter>
-        <NewTaxReturnModal isOpen onClose={() => {}} defaultClient={{ id: 7, full_name: 'Acme Co', client_type: 'business' }} />
-      </MemoryRouter>,
+      <StrictMode>
+        <MemoryRouter>
+          <NewTaxReturnModal isOpen onClose={() => {}} defaultClient={{ id: 7, full_name: 'Acme Co', client_type: 'business' }} />
+        </MemoryRouter>
+      </StrictMode>,
     )
 
   it('shows the cue only after Notice Response is chosen', async () => {

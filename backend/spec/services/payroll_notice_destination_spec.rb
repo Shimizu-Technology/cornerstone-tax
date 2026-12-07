@@ -333,6 +333,22 @@ RSpec.describe PayrollNoticeDestination do
       end
     end
 
+    it "rejects mixed public/private DNS results, empty lookups, and resolver errors" do
+      [ [ "203.0.113.10", "10.0.0.5" ], [] ].each do |addrs|
+        memory_cache.clear
+        allow(Resolv).to receive(:getaddresses).with("payroll.example.com").and_return(addrs)
+        expect(Net::HTTP).not_to receive(:new)
+
+        expect(described_class.current).to eq(enabled: false, url: nil)
+      end
+
+      memory_cache.clear
+      allow(Resolv).to receive(:getaddresses).with("payroll.example.com").and_raise(Resolv::ResolvError)
+      expect(Net::HTTP).not_to receive(:new)
+
+      expect(described_class.current).to eq(enabled: false, url: nil)
+    end
+
     it "pins the resolved public IP on Net::HTTP while preserving hostname TLS verification" do
       http = stub_http(code: 200)
 

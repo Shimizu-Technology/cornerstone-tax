@@ -751,9 +751,7 @@ export default function TaxReturnDetailPage() {
                 </div>
               </div>
               {detailsForm.return_type === 'notice' && (
-                <div className="mt-4">
-                  <PayrollNoticeCue />
-                </div>
+                <PayrollNoticeCue className="mt-4" />
               )}
             </div>
           </FadeUp>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../../lib/api'
 import type { WorkflowStage, UserSummary, ClientSummary } from '../../lib/api'
@@ -116,7 +116,7 @@ export default function NewTaxReturnModal({ isOpen, onClose, defaultClient, onCr
   const [form, setForm] = useState(() => initialFormFor(defaultClientSeed))
   const [clientForm, setClientForm] = useState(initialClientForm)
   const [feeLineItems, setFeeLineItems] = useState<FeeLineItemForm[]>([])
-  const displacedFormDefaultRef = useRef<string | null>(null)
+  const [displacedFormDefault, setDisplacedFormDefault] = useState<string | null>(null)
 
   useEffect(() => {
     if (!isOpen) return
@@ -127,7 +127,7 @@ export default function NewTaxReturnModal({ isOpen, onClose, defaultClient, onCr
     setForm(initialFormFor(defaultClientSeed))
     setClientForm(initialClientForm)
     setFeeLineItems([])
-    displacedFormDefaultRef.current = null
+    setDisplacedFormDefault(null)
   }, [defaultClientSeed, isOpen])
 
   useEffect(() => {
@@ -340,8 +340,8 @@ export default function NewTaxReturnModal({ isOpen, onClose, defaultClient, onCr
                       <button
                         type="button"
                         onClick={() => {
-                          const displaced = displacedFormDefaultRef.current
-                          displacedFormDefaultRef.current = null
+                          const displaced = displacedFormDefault
+                          setDisplacedFormDefault(null)
                           setClientForm({ ...clientForm, client_type: 'individual' })
                           setForm(prev => ({ ...prev, return_type: 'individual', form_type: prev.form_type === '1120S' || (prev.form_type === '' && displaced) ? '1040' : prev.form_type, base_fee: prev.base_fee || '85.00' }))
                         }}
@@ -352,8 +352,8 @@ export default function NewTaxReturnModal({ isOpen, onClose, defaultClient, onCr
                       <button
                         type="button"
                         onClick={() => {
-                          const displaced = displacedFormDefaultRef.current
-                          displacedFormDefaultRef.current = null
+                          const displaced = displacedFormDefault
+                          setDisplacedFormDefault(null)
                           setClientForm({ ...clientForm, client_type: 'business' })
                           setForm(prev => ({ ...prev, return_type: 'business', form_type: prev.form_type === '1040' || (prev.form_type === '' && displaced) ? '1120S' : prev.form_type, base_fee: prev.base_fee === '85.00' ? '' : prev.base_fee }))
                         }}
@@ -416,19 +416,18 @@ export default function NewTaxReturnModal({ isOpen, onClose, defaultClient, onCr
                 <label className="mb-1 block text-sm font-medium text-gray-700">Return Type</label>
                 <select value={form.return_type} onChange={e => {
                   const return_type = e.target.value
-                  setForm(prev => {
-                    let form_type = prev.form_type
-                    if (return_type === 'notice' && (prev.form_type === '1040' || prev.form_type === '1120S')) {
-                      // Drop the untouched 1040/1120S default so a notice starts with its own placeholder,
-                      // and remember it in case staff switch back without typing a notice form.
-                      displacedFormDefaultRef.current = prev.form_type
-                      form_type = ''
-                    } else if (return_type !== 'notice' && prev.form_type === '' && displacedFormDefaultRef.current) {
-                      form_type = displacedFormDefaultRef.current
-                      displacedFormDefaultRef.current = null
-                    }
-                    return { ...prev, return_type, form_type }
-                  })
+                  if (return_type === 'notice' && (form.form_type === '1040' || form.form_type === '1120S')) {
+                    // Drop the untouched 1040/1120S default so a notice starts with its own placeholder,
+                    // and remember it in case staff switch back without typing a notice form.
+                    setDisplacedFormDefault(form.form_type)
+                    setForm(prev => ({ ...prev, return_type, form_type: '' }))
+                  } else if (return_type !== 'notice' && form.form_type === '' && displacedFormDefault) {
+                    const restored = displacedFormDefault
+                    setDisplacedFormDefault(null)
+                    setForm(prev => ({ ...prev, return_type, form_type: restored }))
+                  } else {
+                    setForm(prev => ({ ...prev, return_type }))
+                  }
                 }} className="w-full rounded-xl border border-secondary-dark px-3 py-2">
                   {RETURN_TYPES.map(type => <option key={type.value} value={type.value}>{type.label}</option>)}
                 </select>
@@ -436,14 +435,12 @@ export default function NewTaxReturnModal({ isOpen, onClose, defaultClient, onCr
               <div>
                 <label className="mb-1 block text-sm font-medium text-gray-700">{form.return_type === 'notice' ? 'Form / Notice' : 'Form'}</label>
                 <input value={form.form_type} onChange={e => {
-                  displacedFormDefaultRef.current = null
-                  setForm({ ...form, form_type: e.target.value })
+                  setDisplacedFormDefault(null)
+                  setForm(prev => ({ ...prev, form_type: e.target.value }))
                 }} placeholder={form.return_type === 'notice' ? 'e.g. CP2000 · #12345, GRT Notice' : '1040, 1120S, 1065...'} className="w-full rounded-xl border border-secondary-dark px-3 py-2" />
               </div>
               {form.return_type === 'notice' && (
-                <div className="md:col-span-2">
-                  <PayrollNoticeCue />
-                </div>
+                <PayrollNoticeCue className="md:col-span-2" />
               )}
               <div>
                 <label className="mb-1 block text-sm font-medium text-gray-700">Priority</label>

@@ -20,7 +20,7 @@ function safeDestination(value: string | null | undefined): string | null {
 // employer payroll notice. Shows nothing until the backend reports the
 // destination as turned on and reachable, so practice notice records and the
 // form behave as before when Payroll isn't set up or is down.
-export default function PayrollNoticeCue() {
+export default function PayrollNoticeCue({ className = '' }: { className?: string }) {
   const [destinationUrl, setDestinationUrl] = useState<string | null>(null)
 
   useEffect(() => {
@@ -39,7 +39,7 @@ export default function PayrollNoticeCue() {
   if (!destinationUrl) return null
 
   return (
-    <div role="note" aria-label="Employer payroll notices" className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-3 text-sm text-gray-700">
+    <div role="note" aria-label="Employer payroll notices" className={`rounded-xl border border-primary/30 bg-primary/5 px-4 py-3 text-sm text-gray-700 ${className}`.trim()}>
       <p className="font-medium text-gray-900">Employer payroll notice (941, 940/FTD, W-1, W-2/W-2GU, SSA, CAWR, Form 500, SWICA, Guam DOL)?</p>
       <p className="mt-1">
         This and other employer payroll notices belong in Payroll Agency Notices instead.{' '}
