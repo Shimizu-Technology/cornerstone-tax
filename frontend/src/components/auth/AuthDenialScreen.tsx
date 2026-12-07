@@ -1,6 +1,11 @@
 import { useClerk, useUser } from '@clerk/clerk-react'
 import { useAuthContext } from '../../contexts/AuthContext'
-import { buildStaffSignInUrl, clearSafeStaffReturnUrl } from '../../lib/authConfiguration'
+import {
+  clearSafeStaffReturnUrl,
+  isAbsoluteHttpUrl,
+  resolveClientHomeUrl,
+  resolveStaffSignInTargetUrl,
+} from '../../lib/authConfiguration'
 
 interface AuthDenialScreenProps {
   code: string | null
@@ -122,14 +127,23 @@ export default function AuthDenialScreen({ code, message, returnTo, onRetry }: A
   const { authEntrance } = useAuthContext()
   const guidance = getDenialGuidance(code, message)
   const email = clerkUser?.primaryEmailAddress?.emailAddress
-  const staffSignInUrl = buildStaffSignInUrl(returnTo)
+  const staffSignInUrl = resolveStaffSignInTargetUrl(returnTo)
+  const homeUrl = resolveClientHomeUrl('/')
   const signOutRedirectUrl =
     authEntrance === 'payroll_staff' || code === 'legacy_staff_auth_fenced'
       ? staffSignInUrl
-      : '/'
+      : homeUrl
 
   const handleSignOut = () => {
     clearSafeStaffReturnUrl()
+    if (isAbsoluteHttpUrl(signOutRedirectUrl)) {
+      // Cross-host hand-off (Tax Clerk session -> staff host): navigate ourselves once Clerk has
+      // cleared the session rather than relying on Clerk's redirectUrl origin allow-list.
+      void signOut(() => {
+        window.location.assign(signOutRedirectUrl)
+      })
+      return
+    }
     void signOut({ redirectUrl: signOutRedirectUrl })
   }
 
@@ -178,7 +192,7 @@ export default function AuthDenialScreen({ code, message, returnTo, onRetry }: A
         </div>
 
         <a
-          href="/"
+          href={homeUrl}
           className="mt-6 min-h-11 inline-flex items-center justify-center px-3 text-xs text-gray-500 hover:text-gray-700 underline"
         >
           Return to Home

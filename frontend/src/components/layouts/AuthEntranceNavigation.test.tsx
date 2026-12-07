@@ -135,6 +135,58 @@ describe('Cross-entrance navigation boundaries and StaffSignIn return flow', () 
     expect(screen.getByText('SPA Admin Clients')).toBeInTheDocument()
   })
 
+  describe('AdminLayout exit links on split staff/client origins', () => {
+    const clientOrigin = 'https://cornerstone-accounting.tax'
+
+    function renderAdminLayout() {
+      authMocks.authEntrance = 'payroll_staff'
+      return render(
+        <MemoryRouter initialEntries={['/admin']}>
+          <Routes>
+            <Route path="/admin" element={<AdminLayout />}>
+              <Route index element={<div>Admin Index</div>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>,
+      )
+    }
+
+    it('sends every "Back to Website" and logo exit link straight to the client origin from the staff origin', () => {
+      vi.stubEnv('VITE_STAFF_SHARED_LOGIN_ORIGIN', window.location.origin)
+      vi.stubEnv('VITE_TAX_CLIENT_ORIGIN', clientOrigin)
+
+      const { container } = renderAdminLayout()
+
+      const backLinks = screen.getAllByRole('link', { name: 'Back to Website' })
+      expect(backLinks.length).toBeGreaterThanOrEqual(2)
+      for (const link of backLinks) {
+        expect(link).toHaveAttribute('href', `${clientOrigin}/`)
+      }
+      // Logo link plus the mobile "Back to Website" variants: none may still bounce through "/".
+      expect(container.querySelectorAll('a[href="/"]')).toHaveLength(0)
+      expect(container.querySelectorAll(`a[href="${clientOrigin}/"]`).length).toBeGreaterThanOrEqual(3)
+    })
+
+    it('keeps the exit links on "/" when the split origins are unset', () => {
+      const { container } = renderAdminLayout()
+
+      for (const link of screen.getAllByRole('link', { name: 'Back to Website' })) {
+        expect(link).toHaveAttribute('href', '/')
+      }
+      expect(container.querySelectorAll(`a[href^="http"]`)).toHaveLength(0)
+    })
+
+    it('keeps the exit links on "/" when the split-origin flag setup is partial', () => {
+      vi.stubEnv('VITE_STAFF_SHARED_LOGIN_ORIGIN', window.location.origin)
+
+      renderAdminLayout()
+
+      for (const link of screen.getAllByRole('link', { name: 'Back to Website' })) {
+        expect(link).toHaveAttribute('href', '/')
+      }
+    })
+  })
+
   it('sets AdminLayout UserButton afterSignOutUrl to / on legacy entrance', () => {
     authMocks.authEntrance = 'legacy'
 

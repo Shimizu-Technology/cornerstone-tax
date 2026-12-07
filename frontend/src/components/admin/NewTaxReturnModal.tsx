@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../../lib/api'
 import type { WorkflowStage, UserSummary, ClientSummary } from '../../lib/api'
+import PayrollNoticeCue from './PayrollNoticeCue'
 
 interface NewTaxReturnModalProps {
   isOpen: boolean
@@ -115,6 +116,7 @@ export default function NewTaxReturnModal({ isOpen, onClose, defaultClient, onCr
   const [form, setForm] = useState(() => initialFormFor(defaultClientSeed))
   const [clientForm, setClientForm] = useState(initialClientForm)
   const [feeLineItems, setFeeLineItems] = useState<FeeLineItemForm[]>([])
+  const [displacedFormDefault, setDisplacedFormDefault] = useState<string | null>(null)
 
   useEffect(() => {
     if (!isOpen) return
@@ -125,6 +127,7 @@ export default function NewTaxReturnModal({ isOpen, onClose, defaultClient, onCr
     setForm(initialFormFor(defaultClientSeed))
     setClientForm(initialClientForm)
     setFeeLineItems([])
+    setDisplacedFormDefault(null)
   }, [defaultClientSeed, isOpen])
 
   useEffect(() => {
@@ -200,7 +203,7 @@ export default function NewTaxReturnModal({ isOpen, onClose, defaultClient, onCr
       const payload: Record<string, unknown> = {
         tax_year: Number(form.tax_year),
         return_type: form.return_type,
-        form_type: form.form_type.trim() || '1040',
+        form_type: form.form_type.trim() || (form.return_type === 'notice' ? 'Notice' : '1040'),
         jurisdiction: 'both',
         workflow_stage_id: form.workflow_stage_id ? Number(form.workflow_stage_id) : undefined,
         assigned_to_id: form.assigned_to_id ? Number(form.assigned_to_id) : undefined,
@@ -337,8 +340,10 @@ export default function NewTaxReturnModal({ isOpen, onClose, defaultClient, onCr
                       <button
                         type="button"
                         onClick={() => {
+                          const displaced = displacedFormDefault
+                          setDisplacedFormDefault(null)
                           setClientForm({ ...clientForm, client_type: 'individual' })
-                          setForm(prev => ({ ...prev, return_type: 'individual', form_type: prev.form_type === '1120S' ? '1040' : prev.form_type, base_fee: prev.base_fee || '85.00' }))
+                          setForm(prev => ({ ...prev, return_type: 'individual', form_type: prev.form_type === '1120S' || (prev.form_type === '' && displaced) ? '1040' : prev.form_type, base_fee: prev.base_fee || '85.00' }))
                         }}
                         className={`rounded-xl px-3 py-2 font-semibold ${clientForm.client_type === 'individual' ? 'bg-primary text-white' : 'bg-white text-gray-600'}`}
                       >
@@ -347,8 +352,10 @@ export default function NewTaxReturnModal({ isOpen, onClose, defaultClient, onCr
                       <button
                         type="button"
                         onClick={() => {
+                          const displaced = displacedFormDefault
+                          setDisplacedFormDefault(null)
                           setClientForm({ ...clientForm, client_type: 'business' })
-                          setForm(prev => ({ ...prev, return_type: 'business', form_type: prev.form_type === '1040' ? '1120S' : prev.form_type, base_fee: prev.base_fee === '85.00' ? '' : prev.base_fee }))
+                          setForm(prev => ({ ...prev, return_type: 'business', form_type: prev.form_type === '1040' || (prev.form_type === '' && displaced) ? '1120S' : prev.form_type, base_fee: prev.base_fee === '85.00' ? '' : prev.base_fee }))
                         }}
                         className={`rounded-xl px-3 py-2 font-semibold ${clientForm.client_type === 'business' ? 'bg-primary text-white' : 'bg-white text-gray-600'}`}
                       >
@@ -407,14 +414,34 @@ export default function NewTaxReturnModal({ isOpen, onClose, defaultClient, onCr
               </div>
               <div>
                 <label className="mb-1 block text-sm font-medium text-gray-700">Return Type</label>
-                <select value={form.return_type} onChange={e => setForm({ ...form, return_type: e.target.value })} className="w-full rounded-xl border border-secondary-dark px-3 py-2">
+                <select value={form.return_type} onChange={e => {
+                  const return_type = e.target.value
+                  if (return_type === 'notice' && (form.form_type === '1040' || form.form_type === '1120S')) {
+                    // Drop the untouched 1040/1120S default so a notice starts with its own placeholder,
+                    // and remember it in case staff switch back without typing a notice form.
+                    setDisplacedFormDefault(form.form_type)
+                    setForm(prev => ({ ...prev, return_type, form_type: '' }))
+                  } else if (return_type !== 'notice' && form.form_type === '' && displacedFormDefault) {
+                    const restored = displacedFormDefault
+                    setDisplacedFormDefault(null)
+                    setForm(prev => ({ ...prev, return_type, form_type: restored }))
+                  } else {
+                    setForm(prev => ({ ...prev, return_type }))
+                  }
+                }} className="w-full rounded-xl border border-secondary-dark px-3 py-2">
                   {RETURN_TYPES.map(type => <option key={type.value} value={type.value}>{type.label}</option>)}
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium text-gray-700">Form</label>
-                <input value={form.form_type} onChange={e => setForm({ ...form, form_type: e.target.value })} placeholder="1040, 1120S, 1065..." className="w-full rounded-xl border border-secondary-dark px-3 py-2" />
+                <label className="mb-1 block text-sm font-medium text-gray-700">{form.return_type === 'notice' ? 'Form / Notice' : 'Form'}</label>
+                <input value={form.form_type} onChange={e => {
+                  setDisplacedFormDefault(null)
+                  setForm(prev => ({ ...prev, form_type: e.target.value }))
+                }} placeholder={form.return_type === 'notice' ? 'e.g. CP2000 · #12345, GRT Notice' : '1040, 1120S, 1065...'} className="w-full rounded-xl border border-secondary-dark px-3 py-2" />
               </div>
+              {form.return_type === 'notice' && (
+                <PayrollNoticeCue className="md:col-span-2" />
+              )}
               <div>
                 <label className="mb-1 block text-sm font-medium text-gray-700">Priority</label>
                 <select value={form.priority} onChange={e => setForm({ ...form, priority: e.target.value })} className="w-full rounded-xl border border-secondary-dark px-3 py-2">
