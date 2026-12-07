@@ -307,11 +307,22 @@ To prevent redirect loops for fenced staff accounts, always toggle the frontend 
   1. Ensure `VITE_PAYROLL_CLERK_PUBLISHABLE_KEY` and all backend `PAYROLL_*` / `TAX_STAFF_AUTH_SHARED_SECRET` variables are configured, and confirm `CLERK_ISSUER` resolves (explicitly set or derivable from `CLERK_JWKS_URL`).
   2. Complete the **Payroll side** prerequisites before enabling the frontend flag:
      - `TAX_STAFF_ALLOWED_ORIGINS` on Payroll includes the Tax **staff** origin (`https://tax.shimizu-technology.com` in production, the host that serves `/staff/*` and `/admin/*`) and `TAX_STAFF_ENTRANCE_URL=https://tax.shimizu-technology.com/staff/sign-in` is set on Payroll.
+     - If Payroll's Clerk instance has `subdomain_allowlist_enabled: true`, verify `tax.shimizu-technology.com` is included in `allowed_subdomains` (otherwise Clerk FAPI returns `403 subdomain_not_allowed`).
      - Matching `TAX_STAFF_AUTH_SHARED_SECRET` is set on both Payroll and Tax.
      - Organization `tax_staff_shared_login_enabled` is enabled via the audited Payroll settings endpoint.
      - An active `TaxStaffAccessGrant` exists for each authorized staff user.
-  3. Set `VITE_STAFF_SHARED_LOGIN_ENABLED=true` on Netlify (together with the split-origin variables under [Production hosting](#production-hosting-staff-entrance-on-a-custom-domain-alias) when using the custom domain alias; set the `VITE_*` origin variables for the **Production context only** so deploy previews never jump to production hosts) and finish deploying the frontend **before** enabling the backend flag.
-  4. Set `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=true` on Render and deploy the backend.
+  3. **Link pre-existing legacy Tax staff accounts** before enabling either flag (pre-existing staff retain their legacy Tax `clerk_id` for rollback and do not auto-bind through `payroll_only_*` first-time binding):
+     - Confirm each target staff member's `TAX_USER_ID`, `PAYROLL_USER_ID`, `PAYROLL_GRANT_ID`, `PAYROLL_CLERK_ID`, and `EXPECTED_TAX_ROLE` against Payroll's active grant data.
+     - Run the audited rake task on Tax Render with `DRY_RUN=true` first and review the output:
+       ```bash
+       ACTOR_USER_ID=<admin_tax_user_id> TAX_USER_ID=<tax_id> PAYROLL_USER_ID=<payroll_id> \
+         PAYROLL_GRANT_ID=<grant_id> PAYROLL_CLERK_ID=<payroll_clerk_id> \
+         EXPECTED_TAX_ROLE=<admin|employee> DRY_RUN=true \
+         bundle exec rake tax_staff:link_legacy_identity
+       ```
+     - Re-run once without `DRY_RUN` for each named legacy staff member (the task is idempotent on exact matches, refuses role/ID/issuer conflicts, keeps the legacy `clerk_id` intact, and records an `AuditLog` entry).
+  4. Set `VITE_STAFF_SHARED_LOGIN_ENABLED=true` on Netlify (together with the split-origin variables under [Production hosting](#production-hosting-staff-entrance-on-a-custom-domain-alias) when using the custom domain alias; set the `VITE_*` origin variables for the **Production context only** so deploy previews never jump to production hosts) and finish deploying the frontend **before** enabling the backend flag.
+  5. Set `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=true` on Render and deploy the backend.
   - _Transition window:_ while Netlify's flag is on and Render's is still off (about 60 seconds, keep it short), `cors.rb` drops the staff origin, so staff-host browser calls see a CORS network error / `auth_verification_failed` instead of a JSON `403`, with zero redirect loops.
 - **Rollback (disabling):**
   1. Set `PAYROLL_SHARED_STAFF_LOGIN_ENABLED=false` on Render first so legacy Tax staff tokens are accepted again. Keep `PAYROLL_CLERK_ISSUER` set during rollback so Payroll-issuer tokens deterministically receive `403 shared_staff_login_disabled` (with `Cache-Control: no-store`) rather than `401 invalid_issuer`.
