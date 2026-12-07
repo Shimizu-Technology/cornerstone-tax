@@ -119,9 +119,10 @@ RSpec.describe "Api::V1::Payroll::StaffTimeHistory", type: :request do
   end
 
   describe "authentication" do
-    it "rejects a missing signature" do
+    it "rejects a missing signature with no-store" do
       get path
       expect(response).to have_http_status(:unauthorized)
+      expect(response.headers["Cache-Control"]).to eq("no-store")
     end
 
     it "rejects a signature made for another payroll path" do

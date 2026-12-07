@@ -20,24 +20,42 @@ namespace :tax_payroll do
       abort e.message
     end
 
-    # Written beside the target, then moved into place, so a half-written
-    # file is never left under the requested name.
+    # Written beside the target, then linked into place, so a half-written
+    # file is never left under the requested name and an existing file is
+    # never overwritten.
+    bytes = JSON.generate(payload)
     temp = "#{output}.#{Process.pid}.tmp"
+    temp_created = false
     begin
-      File.open(temp, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |file| file.write(JSON.generate(payload)) }
+      File.open(temp, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |file|
+        temp_created = true
+        file.write(bytes)
+      end
       begin
         # link refuses an existing name, so nothing is ever overwritten.
         File.link(temp, output)
       rescue Errno::EEXIST
         abort "#{output} already exists; choose a new file name"
       rescue Errno::EPERM, Errno::EXDEV, NotImplementedError
-        # A file system without hard links: move it, after checking again.
-        abort "#{output} already exists; choose a new file name" if File.exist?(output) || File.symlink?(output)
-
-        FileUtils.mv(temp, output)
+        # A file system without hard links: create OUTPUT atomically with
+        # O_CREAT | O_EXCL | O_NOFOLLOW so an existing file or symlink is never overwritten.
+        flags = File::WRONLY | File::CREAT | File::EXCL
+        flags |= File::NOFOLLOW if File.const_defined?(:NOFOLLOW)
+        output_created = false
+        begin
+          File.open(output, flags, 0o600) do |file|
+            output_created = true
+            file.write(bytes)
+          end
+        rescue Errno::EEXIST, Errno::ELOOP
+          abort "#{output} already exists; choose a new file name"
+        rescue StandardError
+          FileUtils.rm_f(output) if output_created
+          raise
+        end
       end
     ensure
-      FileUtils.rm_f(temp)
+      FileUtils.rm_f(temp) if temp_created
     end
 
     manifest = payload["manifest"]
