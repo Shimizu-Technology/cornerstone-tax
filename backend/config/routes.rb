@@ -173,6 +173,10 @@ Rails.application.routes.draw do
       # Where Notice Response routes employer payroll notices (staff only)
       get "payroll_notice_destination", to: "payroll_notice_destinations#show"
 
+      # Moved-to-Payroll time status for the practice time screens (staff only,
+      # default-off behind PAYROLL_TIME_HANDOFF_ENABLED)
+      get "timekeeping_handoff_status", to: "timekeeping_handoff_statuses#show"
+
       # Payroll checklist facade endpoints
       get "payroll_checklists/board", to: "payroll_checklists#board"
       resources :payroll_checklists, only: [] do
@@ -223,6 +227,9 @@ Rails.application.routes.draw do
         # Time category management
         resources :time_categories, only: [:index, :show, :create, :update, :destroy]
         resources :time_period_locks, only: [:create, :destroy]
+
+        # Which staff moved live time to Payroll, and from when (default-off)
+        resources :timekeeping_handoffs, only: [:index, :create, :update, :destroy], param: :user_id
 
         # Schedule time presets management
         resources :schedule_time_presets, only: [:index, :show, :create, :update, :destroy] do

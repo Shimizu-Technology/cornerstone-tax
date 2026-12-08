@@ -11,6 +11,9 @@ const apiMocks = vi.hoisted(() => ({
   reactivateUser: vi.fn(),
   resendInvite: vi.fn(),
   getCurrentUser: vi.fn(),
+  getTimekeepingHandoffStatus: vi.fn(),
+  setTimekeepingHandoff: vi.fn(),
+  clearTimekeepingHandoff: vi.fn(),
 }))
 
 vi.mock('../../lib/api', () => ({ api: apiMocks }))
@@ -348,6 +351,120 @@ describe('Users', () => {
       expect(await screen.findByRole('status')).toHaveTextContent(/Cornerstone Tax staff grant role to admin in Cornerstone Payroll/i)
     } finally {
       vi.unstubAllEnvs()
+    }
+  })
+})
+
+describe('Users Payroll time handoff', () => {
+  const routes = {
+    clock: 'https://payroll.example.com/clock',
+    time_review: 'https://payroll.example.com/timekeeping-review',
+    hours_report: 'https://payroll.example.com/timekeeping-hours-report',
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    apiMocks.getAdminUsers.mockResolvedValue({ data: { users: [activeUser, activeEmployee, terminatedUser] } })
+    apiMocks.getCurrentUser.mockResolvedValue({ data: { user: { id: activeUser.id } } })
+  })
+
+  it('shows no handoff controls while the rollout is off', async () => {
+    apiMocks.getTimekeepingHandoffStatus.mockResolvedValue({ data: { enabled: false, current_user_moved: false, moved_on: null, moved_workers: [], routes: null } })
+    render(<Users />)
+
+    await screen.findAllByText('Kami Employee')
+    await waitFor(() => expect(apiMocks.getTimekeepingHandoffStatus).toHaveBeenCalled())
+    expect(screen.queryByText(/move to payroll/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+  })
+
+  it('shows who moved and lets an admin set, change and clear the date', async () => {
+    apiMocks.getTimekeepingHandoffStatus.mockResolvedValue({
+      data: {
+        enabled: true, payroll_configured: true, current_user_moved: false, moved_on: null, any_moved_workers: false, all_active_staff_moved: false,
+        moved_workers: [], routes,
+      },
+    })
+    apiMocks.setTimekeepingHandoff.mockResolvedValue({ data: { timekeeping_handoff: { user_id: 3, name: 'Kami Employee', email: 'kami@example.com', moved_on: '2026-12-15', note: null, updated_at: '2026-12-08T00:00:00Z' } } })
+    apiMocks.clearTimekeepingHandoff.mockResolvedValue({ data: undefined })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<Users />)
+
+    const [setButton] = await screen.findAllByRole('button', { name: 'Set Payroll time date for Kami Employee' })
+    await waitFor(() => expect(setButton).toBeEnabled())
+    fireEvent.click(setButton)
+    fireEvent.change(screen.getAllByLabelText('Moves to Payroll on')[0], { target: { value: '2026-12-15' } })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save date' })[0])
+
+    await waitFor(() => expect(apiMocks.setTimekeepingHandoff).toHaveBeenCalledWith(3, '2026-12-15'))
+    expect((await screen.findAllByText(/(Moved|Moves) to Payroll on .*Dec 15, 2026/)).length).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Clear Payroll time date for Kami Employee' })[0])
+    await waitFor(() => expect(apiMocks.clearTimekeepingHandoff).toHaveBeenCalledWith(3))
+    expect((await screen.findAllByText('Payroll time: not moved')).length).toBeGreaterThan(0)
+  })
+
+  it('lists already-moved workers with the Payroll review links', async () => {
+    apiMocks.getTimekeepingHandoffStatus.mockResolvedValue({
+      data: {
+        enabled: true, payroll_configured: true, current_user_moved: false, moved_on: null, any_moved_workers: true, all_active_staff_moved: false,
+        moved_workers: [{ user_id: 3, name: 'Kami Employee', email: 'kami@example.com', moved_on: '2026-12-15' }], routes,
+      },
+    })
+    render(<Users />)
+
+    const note = await screen.findByRole('note', { name: 'Workers moved to Payroll' })
+    expect(within(note).getByRole('link', { name: /Time review/ })).toHaveAttribute('href', routes.time_review)
+    expect((await screen.findAllByText(/(Moved|Moves) to Payroll on .*Dec 15, 2026/)).length).toBeGreaterThan(0)
+  })
+
+  it('refreshes the top banner right after a date is saved and after it is cleared', async () => {
+    const moved = { user_id: 3, name: 'Kami Employee', email: 'kami@example.com', moved_on: '2999-01-05', in_effect: false }
+    const statusWith = (workers: typeof moved[]) => ({
+      data: {
+        enabled: true, payroll_configured: true, current_user_moved: false, moved_on: null, any_moved_workers: workers.length > 0,
+        all_active_staff_moved: false, moved_workers: workers, routes,
+      },
+    })
+    apiMocks.getTimekeepingHandoffStatus.mockResolvedValueOnce(statusWith([]))
+    apiMocks.setTimekeepingHandoff.mockResolvedValue({ data: { timekeeping_handoff: { ...moved, note: null, updated_at: '2026-12-08T00:00:00Z' } } })
+    apiMocks.clearTimekeepingHandoff.mockResolvedValue({ data: undefined })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<Users />)
+
+    const [setButton] = await screen.findAllByRole('button', { name: 'Set Payroll time date for Kami Employee' })
+    await waitFor(() => expect(setButton).toBeEnabled())
+    expect(screen.queryByRole('note', { name: 'Workers moved to Payroll' })).not.toBeInTheDocument()
+
+    apiMocks.getTimekeepingHandoffStatus.mockResolvedValueOnce(statusWith([moved]))
+    fireEvent.click(setButton)
+    fireEvent.change(screen.getAllByLabelText('Moves to Payroll on')[0], { target: { value: '2999-01-05' } })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save date' })[0])
+
+    const banner = await screen.findByRole('note', { name: 'Workers moved to Payroll' })
+    expect(banner).toHaveTextContent('Kami Employee: Moves to Payroll on')
+    expect(banner).toHaveTextContent(/scheduled to move/)
+
+    apiMocks.getTimekeepingHandoffStatus.mockResolvedValueOnce(statusWith([]))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Clear Payroll time date for Kami Employee' })[0])
+    await waitFor(() => expect(screen.queryByRole('note', { name: 'Workers moved to Payroll' })).not.toBeInTheDocument())
+  })
+
+  it('starts the date picker on today in Guam, not the browser-local date', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-07T20:00:00Z') }) // 06:00 on Dec 8 in Guam
+    try {
+      apiMocks.getTimekeepingHandoffStatus.mockResolvedValue({
+        data: { enabled: true, payroll_configured: true, current_user_moved: false, moved_on: null, any_moved_workers: false, all_active_staff_moved: false, moved_workers: [], routes },
+      })
+      render(<Users />)
+
+      const [setButton] = await screen.findAllByRole('button', { name: 'Set Payroll time date for Kami Employee' })
+      await waitFor(() => expect(setButton).toBeEnabled())
+      fireEvent.click(setButton)
+
+      expect((screen.getAllByLabelText('Moves to Payroll on')[0] as HTMLInputElement).value).toBe('2026-12-08')
+    } finally {
+      vi.useRealTimers()
     }
   })
 })

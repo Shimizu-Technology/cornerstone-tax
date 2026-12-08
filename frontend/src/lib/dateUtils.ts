@@ -115,3 +115,9 @@ export function formatDateISO(date: Date): string {
   const d = String(date.getDate()).padStart(2, '0')
   return `${y}-${m}-${d}`
 }
+
+// Today's date in Guam (the business timezone) as YYYY-MM-DD, regardless of
+// the browser's own timezone.
+export function guamTodayISO(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Guam', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+}

@@ -9,13 +9,16 @@ import { checkLines, detailsRequired, draftsFromEntry, linesPayload, requirement
 
 interface ClockInOutCardProps {
   onStatusChange?: () => void
+  // The worker moved their live time to Payroll: no new Tax clock-in. An open
+  // shift still shows and can be ended, so nothing is left stranded.
+  movedToPayroll?: boolean
 }
 
 function Spinner({ className = 'border-white/30 border-t-white' }: { className?: string }) {
   return <span className={`w-5 h-5 border-2 rounded-full animate-spin ${className}`} />
 }
 
-export default function ClockInOutCard({ onStatusChange }: ClockInOutCardProps) {
+export default function ClockInOutCard({ onStatusChange, movedToPayroll = false }: ClockInOutCardProps) {
   const [status, setStatus] = useState<ClockStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [actionLoading, setActionLoading] = useState(false)
@@ -259,9 +262,9 @@ export default function ClockInOutCard({ onStatusChange }: ClockInOutCardProps) 
   const isClockedIn = status?.clocked_in
   const isOnBreak = status?.status === 'on_break'
   const isAdmin = status?.is_admin ?? false
-  const blockedReason = status?.clock_in_blocked_reason
-  const isAdminOverridable = isAdmin && (blockedReason === 'too_early' || blockedReason === 'shift_ended')
-  const canClockIn = status?.can_clock_in || isAdminOverridable
+  const blockedReason = movedToPayroll ? undefined : status?.clock_in_blocked_reason
+  const isAdminOverridable = !movedToPayroll && isAdmin && (blockedReason === 'too_early' || blockedReason === 'shift_ended')
+  const canClockIn = !movedToPayroll && (status?.can_clock_in || isAdminOverridable)
   const isUnscheduled = !isClockedIn && !status?.schedule && blockedReason === 'no_schedule'
   const netWorkSeconds = isClockedIn ? elapsedSeconds - (status?.break_minutes || 0) * 60 - (isOnBreak ? breakElapsed : 0) : 0
 
@@ -279,6 +282,11 @@ export default function ClockInOutCard({ onStatusChange }: ClockInOutCardProps) 
   return (
     <div className={`rounded-2xl border shadow-sm transition-all duration-300 hover:shadow-md overflow-hidden bg-white ${borderColor}`}>
       <div className={`h-1 ${stripeColor}`} />
+      {!isClockedIn && movedToPayroll && (
+        <p role="status" className="px-5 pt-4 text-sm text-gray-700">
+          Clock in from Cornerstone Payroll. Tax no longer starts new shifts for you.
+        </p>
+      )}
 
       {/* ─── Mobile / Tablet layout (stacked) ─── */}
       <div className="p-5 md:hidden">
@@ -387,7 +395,7 @@ export default function ClockInOutCard({ onStatusChange }: ClockInOutCardProps) 
                   Shift: {status.schedule.start_time} – {status.schedule.end_time} ({status.schedule.hours}h)
                 </span>
               )}
-              {!status?.schedule && !isClockedIn && (
+              {!status?.schedule && !isClockedIn && !movedToPayroll && (
                 status?.flexible_hours
                   ? <span className="text-xs text-text-muted">No shift scheduled — flexible hours, no approval needed</span>
                   : <span className="text-xs text-amber-600">No shift scheduled — time will need approval</span>

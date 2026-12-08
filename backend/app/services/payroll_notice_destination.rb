@@ -36,13 +36,17 @@ class PayrollNoticeDestination
       reachable?(url) ? { enabled: true, url: url } : DISABLED
     end
 
-    private
-
-    def routing_enabled?
-      ENV["PAYROLL_NOTICE_ROUTING_ENABLED"].to_s.strip.downcase == "true"
+    # The validated Payroll origin (no path, query or credentials) from
+    # PAYROLL_APP_URL, or nil. Other Payroll links (time handoff routes) are
+    # built from this and never from the raw value.
+    def app_origin
+      app_origin_uri&.to_s&.chomp("/")
     end
 
-    def destination_url
+    private
+
+    # A fresh URI each call so callers may set a path on it.
+    def app_origin_uri
       base = ENV["PAYROLL_APP_URL"].to_s.strip
       return nil if base.blank?
 
@@ -56,11 +60,21 @@ class PayrollNoticeDestination
       return nil unless scheme == "https" || local_dev
       return nil unless Rails.env.development? || public_host?(host)
 
-      origin = base_uri.dup
-      origin.path = PATH
-      origin.to_s
+      base_uri.dup
     rescue URI::InvalidURIError
       nil
+    end
+
+    def routing_enabled?
+      ENV["PAYROLL_NOTICE_ROUTING_ENABLED"].to_s.strip.downcase == "true"
+    end
+
+    def destination_url
+      origin = app_origin_uri
+      return nil unless origin
+
+      origin.path = PATH
+      origin.to_s
     end
 
     # Outside development the probe runs from our server, so refuse anything

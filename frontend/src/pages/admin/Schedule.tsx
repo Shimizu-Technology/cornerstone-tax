@@ -3,6 +3,8 @@ import { FadeUp } from '../../components/ui/MotionComponents'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../../lib/api'
+import PayrollTimeHandoffNotice from '../../components/time-tracking/PayrollTimeHandoffNotice'
+import { useTimekeepingHandoff } from '../../components/time-tracking/useTimekeepingHandoff'
 import { formatDateISO } from '../../lib/dateUtils'
 import type { Schedule as ScheduleType, ScheduleTimePreset } from '../../lib/api'
 
@@ -48,6 +50,7 @@ function formatDayLong(date: Date): string {
 }
 
 export default function Schedule() {
+  const handoff = useTimekeepingHandoff()
   useEffect(() => { document.title = 'Schedule | Cornerstone Admin' }, [])
 
   const navigate = useNavigate()
@@ -263,6 +266,8 @@ export default function Schedule() {
 
   return (
     <div className="space-y-6">
+      <PayrollTimeHandoffNotice status={handoff} />
+
       {/* Header */}
       <FadeUp>
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">

@@ -23,7 +23,7 @@ module Payroll
 
       report_summary = summary(entries)
 
-      {
+      result = {
         schema_version: "1.0",
         source: SOURCE,
         start_date: start_date.iso8601,
@@ -33,6 +33,11 @@ module Payroll
         employees: users.map { |user| serialize_user(user, entries_by_user_id.fetch(user.id, [])) },
         summary: report_summary
       }
+      # Only with PAYROLL_TIME_HANDOFF_ENABLED on and a moved worker in range;
+      # employees, days and totals above are unchanged either way.
+      coverage = PayrollTimeHandoff.coverage_for_range(end_date)
+      result[:timekeeping_handoff] = coverage if coverage
+      result
     end
 
     private

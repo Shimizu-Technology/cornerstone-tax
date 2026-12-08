@@ -246,6 +246,21 @@ describe('LogMyDay', () => {
       expect(apiMock.updateTimeEntry).toHaveBeenCalledTimes(1)
     })
 
+    it('shows a moved-to-Payroll 409 as an error and does not treat it as a conflict', async () => {
+      const message = 'Your time is now recorded in Cornerstone Payroll. Use Payroll to clock in or log time from this date.'
+      apiMock.getTimeEntries.mockResolvedValue({ data: { time_entries: [] } })
+      apiMock.createTimeEntry.mockResolvedValueOnce({ status: 409, code: 'timekeeping_moved_to_payroll', error: message })
+      render(<LogMyDay userId={7} clients={clients} serviceTypes={[]} />)
+
+      fireEvent.change(await screen.findByLabelText('Work client'), { target: { value: '2' } })
+      fireEvent.change(screen.getByLabelText('Work time'), { target: { value: '45' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Log day' }))
+
+      expect(await screen.findByText(message)).toBeInTheDocument()
+      expect(screen.queryByText(/was saved for this day after you started these lines/)).not.toBeInTheDocument()
+      expect(apiMock.getTimeEntries).toHaveBeenCalledTimes(1) // no refetch: it was not a conflict
+    })
+
     it('shows the conflict panel when a day log was created elsewhere before this one was saved', async () => {
       const existing = {
         ...session, id: 61, entry_method: 'manual', duration_only: true, start_time: null, end_time: null,

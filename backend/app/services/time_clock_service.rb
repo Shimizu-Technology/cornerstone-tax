@@ -18,6 +18,17 @@ class TimeClockService
   class AuthorizationError < StandardError; end
   # The entry's date is in a locked time period.
   class PeriodLockedError < ClockError; end
+  # The worker has moved their live time to Cornerstone Payroll (see
+  # UserTimekeepingHandoff). Only starting new Tax time is refused: an open
+  # shift can always be closed, and old time is untouched.
+  class MovedToPayrollError < ClockError
+    attr_reader :moved_on
+
+    def initialize(moved_on, message = UserTimekeepingHandoff::MOVED_MESSAGE)
+      @moved_on = moved_on
+      super(message)
+    end
+  end
 
   class << self
     # ── Clock In ──
@@ -27,6 +38,9 @@ class TimeClockService
       today = guam_now.to_date
 
       raise ClockError, "You are already clocked in" if active_entry_for(user)
+
+      handoff = UserTimekeepingHandoff.active_for(user)
+      raise MovedToPayrollError.new(handoff.moved_on) if handoff&.blocks_work_date?(today)
 
       schedule = Schedule.for_user(user.id).for_date(today).order(created_at: :desc).first
 

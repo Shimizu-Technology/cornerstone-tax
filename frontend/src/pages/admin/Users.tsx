@@ -3,7 +3,9 @@ import { FadeUp } from '../../components/ui/MotionComponents'
 import { api } from '../../lib/api'
 import type { AdminUser } from '../../lib/api'
 import { isSharedStaffLoginFlagEnabled } from '../../lib/authConfiguration'
-import { formatDate, formatDateISO } from '../../lib/dateUtils'
+import { formatDate, formatDateISO, formatWorkDate, guamTodayISO } from '../../lib/dateUtils'
+import { MovedWorkersAdminNotice } from '../../components/time-tracking/PayrollTimeHandoffNotice'
+import { useTimekeepingHandoffState } from '../../components/time-tracking/useTimekeepingHandoff'
 
 type Tab = 'team' | 'clients'
 type TeamView = 'active' | 'terminated'
@@ -265,6 +267,84 @@ export default function Users() {
     )
   }
 
+  // Payroll time handoff (shown only once the backend reports it switched on):
+  // the date a person's live time moves to Payroll. Old Tax time stays put.
+  const { status: handoffStatus, reload: reloadHandoffStatus } = useTimekeepingHandoffState()
+  const handoffEnabled = Boolean(handoffStatus?.enabled)
+  const [handoffOverlay, setHandoffOverlay] = useState<Record<number, string | null>>({})
+  const [handoffEditId, setHandoffEditId] = useState<number | null>(null)
+  const [handoffDate, setHandoffDate] = useState('')
+  const movedOnFor = (userId: number): string | null =>
+    userId in handoffOverlay
+      ? handoffOverlay[userId]
+      : handoffStatus?.moved_workers.find(worker => worker.user_id === userId)?.moved_on ?? null
+
+  const handleSaveHandoff = async (event: React.FormEvent, user: AdminUser) => {
+    event.preventDefault()
+    if (!handoffDate) return
+    setPageError('')
+    await withPending(user.id, async () => {
+      const response = await api.setTimekeepingHandoff(user.id, handoffDate)
+      if (response.error) return setPageError(response.error)
+      setHandoffOverlay(previous => ({ ...previous, [user.id]: response.data?.timekeeping_handoff.moved_on ?? handoffDate }))
+      setHandoffEditId(null)
+      // Refresh the status behind the top banner so it matches the row.
+      await reloadHandoffStatus()
+    })
+  }
+
+  const handleClearHandoff = async (user: AdminUser) => {
+    if (!window.confirm(`Return ${user.full_name || user.email} to Cornerstone Tax time? Their time entries are not changed.`)) return
+    setPageError('')
+    await withPending(user.id, async () => {
+      const response = await api.clearTimekeepingHandoff(user.id)
+      if (response.error) return setPageError(response.error)
+      setHandoffOverlay(previous => ({ ...previous, [user.id]: null }))
+      setHandoffEditId(null)
+      await reloadHandoffStatus()
+    })
+  }
+
+  const payrollTimeControl = (user: AdminUser) => {
+    const name = user.full_name || user.email
+    const movedOn = movedOnFor(user.id)
+    const busy = userBusy(user.id) || currentUserState !== 'ready'
+    if (handoffEditId === user.id) {
+      return (
+        <form onSubmit={event => void handleSaveHandoff(event, user)} className="mt-2 flex flex-wrap items-end gap-2" aria-label={`Payroll time date for ${name}`}>
+          <label className="text-xs font-medium text-gray-700">
+            Moves to Payroll on
+            <input type="date" required value={handoffDate} onChange={event => setHandoffDate(event.target.value)} className="mt-1 block min-h-11 rounded-lg border border-secondary-dark px-2 text-sm" />
+          </label>
+          <button type="submit" disabled={busy || !handoffDate} className="min-h-11 rounded-lg bg-primary px-3 text-sm font-semibold text-white disabled:opacity-50">Save date</button>
+          <button type="button" onClick={() => setHandoffEditId(null)} className="min-h-11 rounded-lg px-3 text-sm font-semibold text-gray-700 hover:bg-secondary">Cancel</button>
+        </form>
+      )
+    }
+    return (
+      <div className="mt-2 text-xs text-gray-600">
+        <p>{movedOn ? `${movedOn > guamTodayISO() ? 'Moves' : 'Moved'} to Payroll on ${formatWorkDate(movedOn)}` : 'Payroll time: not moved'}</p>
+        <div className="flex flex-wrap gap-1">
+          <button type="button" disabled={busy} onClick={() => { setHandoffDate(movedOn ?? guamTodayISO()); setHandoffEditId(user.id) }} aria-label={`${movedOn ? 'Change' : 'Set'} Payroll time date for ${name}`} className="min-h-11 rounded-lg px-2 text-sm font-semibold text-primary hover:bg-primary/5 disabled:opacity-50">
+            {movedOn ? 'Change date' : 'Move to Payroll'}
+          </button>
+          {movedOn && (
+            <button type="button" disabled={busy} onClick={() => void handleClearHandoff(user)} aria-label={`Clear Payroll time date for ${name}`} className="min-h-11 rounded-lg px-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">
+              Clear
+            </button>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  const hoursCell = (user: AdminUser) => (
+    <>
+      {flexibleHoursSwitch(user)}
+      {handoffEnabled && payrollTimeControl(user)}
+    </>
+  )
+
   const handleTerminate = async (event: React.FormEvent) => {
     event.preventDefault()
     if (!terminationTarget) return
@@ -356,7 +436,7 @@ export default function Users() {
                         <select value={user.role} onChange={event => void handleRoleChange(user, event.target.value as 'admin' | 'employee')} disabled={currentUserState !== 'ready' || userBusy(user.id) || user.id === currentUserId} className="min-h-11 rounded-lg border border-secondary-dark bg-secondary px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 disabled:opacity-50" aria-label={`Role for ${user.full_name || user.email}`}><option value="admin">Admin</option><option value="employee">Employee</option></select>
                       ) : <span className="text-sm capitalize text-gray-700">{user.role}</span>}
                     </td>
-                    {isTeam && <td className="px-6 py-4">{user.employment_status === 'active' ? flexibleHoursSwitch(user) : <span className="text-sm text-gray-500">—</span>}</td>}
+                    {isTeam && <td className="px-6 py-4">{user.employment_status === 'active' ? hoursCell(user) : <span className="text-sm text-gray-500">—</span>}</td>}
                     <td className="px-6 py-4"><UserStatusBadge user={user} showSharedIdentity={sharedStaffLoginEnabled} />{user.termination_effective_on && <p className="mt-1 text-xs text-gray-500">Effective {formatDate(user.termination_effective_on)}</p>}</td>
                     <td className="px-6 py-4"><HistorySummary user={user} /></td>
                     <td className="px-6 py-4 text-right">{rowActions(user)}</td>
@@ -370,7 +450,7 @@ export default function Users() {
               <article key={user.id} className="space-y-4 p-4">
                 <div className="flex items-start justify-between gap-3"><div><p className="font-semibold text-gray-900">{user.full_name || user.email}</p><p className="break-all text-sm text-gray-500">{user.email}</p></div><UserStatusBadge user={user} showSharedIdentity={sharedStaffLoginEnabled} /></div>
                 <HistorySummary user={user} />
-                {isTeam && user.employment_status === 'active' && flexibleHoursSwitch(user)}
+                {isTeam && user.employment_status === 'active' && hoursCell(user)}
                 <div className="flex items-center justify-between gap-3"><span className="text-sm capitalize text-gray-700">{user.role}</span>{rowActions(user)}</div>
               </article>
             ))}
@@ -395,6 +475,8 @@ export default function Users() {
             <button type="button" onClick={() => setPageNotice('')} aria-label="Dismiss notice" className="min-h-11 min-w-11 inline-flex shrink-0 items-center justify-center rounded-lg px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100">Dismiss</button>
           </div>
         )}
+
+        <MovedWorkersAdminNotice status={handoffStatus} />
 
         <div className="grid grid-cols-2 gap-3 sm:max-w-lg sm:grid-cols-3">
           <div className="rounded-xl border border-secondary-dark bg-white p-4"><p className="text-xs font-semibold uppercase tracking-wider text-gray-500">Active team</p><p className="mt-1 text-2xl font-bold text-primary-dark">{activeTeam.length}</p></div>

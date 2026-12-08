@@ -21,6 +21,7 @@ const apiMocks = vi.hoisted(() => ({
   getWorkLineSuggestions: vi.fn(),
   getUnassignedTime: vi.fn(),
   getTimeEntry: vi.fn(),
+  getTimekeepingHandoffStatus: vi.fn(),
 }))
 
 vi.mock('../../lib/api', () => ({ api: apiMocks }))
@@ -32,7 +33,9 @@ vi.mock('../../components/ui/MotionComponents', () => ({
 vi.mock('../../components/ui/FadeIn', () => ({
   FadeIn: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }))
-vi.mock('../../components/time-tracking/ClockInOutCard', () => ({ default: () => null }))
+vi.mock('../../components/time-tracking/ClockInOutCard', () => ({
+  default: ({ movedToPayroll }: { movedToPayroll?: boolean }) => <p>{movedToPayroll ? 'clock-card:moved' : 'clock-card:normal'}</p>,
+}))
 vi.mock('../../components/time-tracking/ApprovalQueue', () => ({ default: () => null }))
 vi.mock('../../components/time-tracking/WhosWorking', () => ({ default: () => null }))
 vi.mock('../../components/time-tracking/StuckClockEntries', () => ({ default: () => null }))
@@ -100,6 +103,7 @@ describe('TimeTracking reports', () => {
     apiMocks.getCurrentUser.mockResolvedValue({ data: { user: { id: 1, is_admin: true } } })
     apiMocks.getPendingApprovals.mockResolvedValue({ data: { summary: null } })
     apiMocks.getTimePeriodLockStatus.mockResolvedValue({ data: { locked: false, lock: null } })
+    apiMocks.getTimekeepingHandoffStatus.mockResolvedValue({ data: { enabled: false, current_user_moved: false, moved_on: null, moved_workers: [], routes: null } })
   })
 
   it('requests long ranges and clears stale totals when a report fails', async () => {
@@ -629,6 +633,31 @@ describe('TimeTracking log time', () => {
     expect(screen.getByRole('button', { name: 'Discard my lines' })).toBeInTheDocument()
   })
 
+  it('shows the moved-to-Payroll 409 as an error instead of the version-conflict panel', async () => {
+    const message = 'This time is on or after the date this person moved to Cornerstone Payroll. Record it in Payroll.'
+    const entry = {
+      id: 79, work_date: formatDateISO(new Date()), start_time: '09:00', end_time: '10:00', formatted_start_time: '9:00 AM', formatted_end_time: '10:00 AM',
+      hours: 1, version: 3, break_minutes: null, description: 'Old work', entry_method: 'manual', status: 'completed', approval_status: 'approved',
+      overtime_status: 'none', approved_by: null, approval_note: null, locked_at: null,
+      user: { id: 1, email: 'alice@example.com', display_name: 'Alice', full_name: 'Alice Smith' },
+      time_category: null, client: { id: 6, name: 'Jose Cruz' }, tax_return: null, service_type: null, service_task: null,
+      period_type: null, period_start: null, period_label: null, breaks: [],
+      work_lines: [{ id: 1, position: 0, client: { id: 6, name: 'Jose Cruz' }, client_label: 'Jose Cruz', description: 'Old work', service_type: null, service_task: null, category_label: null, period_type: null, period_start: null, period_label: null, hours: 1, minutes: 60 }],
+    }
+    apiMocks.getTimeEntries.mockResolvedValue(emptyEntryResponse([entry]))
+    apiMocks.updateTimeEntry.mockResolvedValueOnce({ status: 409, code: 'timekeeping_moved_to_payroll', error: message })
+
+    renderPage('/admin/time')
+    fireEvent.click(await screen.findByText('Jose Cruz'))
+    const editor = within(await screen.findByTestId('work-lines-editor'))
+    fireEvent.change(editor.getByLabelText('Work comments'), { target: { value: 'New note' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }))
+
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    expect(screen.queryByText('This entry was changed elsewhere after you opened it.')).not.toBeInTheDocument()
+    expect(apiMocks.getTimeEntry).not.toHaveBeenCalled()
+  })
+
   it('names the calendar arrows for the current view', async () => {
     renderPage('/admin/time')
 
@@ -737,3 +766,218 @@ describe('TimeTracking calendar view on phones and wider screens', () => {
   })
 })
 
+
+describe('TimeTracking Payroll time handoff', () => {
+  const routes = {
+    clock: 'https://payroll.example.com/clock',
+    log_my_day: 'https://payroll.example.com/clock/work',
+    work_summary: 'https://payroll.example.com/clock/summary',
+    my_schedule: 'https://payroll.example.com/schedule',
+    time_review: 'https://payroll.example.com/timekeeping-review',
+    work_details: 'https://payroll.example.com/timekeeping-work-details',
+    hours_report: 'https://payroll.example.com/timekeeping-hours-report',
+    team_schedule: 'https://payroll.example.com/timekeeping-schedule',
+    live_team: 'https://payroll.example.com/timekeeping-team',
+  }
+  const oldEntry = {
+    id: 5, work_date: '2026-12-01', hours: 4, status: 'completed', entry_method: 'manual', user: { id: 1, full_name: 'Moved Worker' },
+    client: { id: 3, name: 'Old Client' }, tax_return: null, work_lines: [], breaks: [], description: 'Historic work',
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    apiMocks.getTimeEntries.mockResolvedValue({ data: { time_entries: [oldEntry], summary: { total_hours: 4, total_break_hours: 0, entry_count: 1 } } })
+    apiMocks.getTimeCategories.mockResolvedValue({ data: { time_categories: [] } })
+    apiMocks.getClients.mockResolvedValue({ data: { clients: [] } })
+    apiMocks.getClientOptions.mockResolvedValue({ data: { clients: [] } })
+    apiMocks.getServiceTypes.mockResolvedValue({ data: { service_types: [] } })
+    apiMocks.getUsers.mockResolvedValue({ data: { users: [] } })
+    apiMocks.getPendingApprovals.mockResolvedValue({ data: { summary: null } })
+    apiMocks.getTimePeriodLockStatus.mockResolvedValue({ data: { locked: false, lock: null } })
+  })
+
+  it('adds nothing when the rollout is off', async () => {
+    apiMocks.getCurrentUser.mockResolvedValue({ data: { user: { id: 1, is_admin: false } } })
+    apiMocks.getTimekeepingHandoffStatus.mockResolvedValue({ data: { enabled: false, current_user_moved: false, moved_on: null, moved_workers: [], routes: null } })
+
+    renderPage()
+
+    expect(await screen.findByText('clock-card:normal')).toBeInTheDocument()
+    await waitFor(() => expect(apiMocks.getTimekeepingHandoffStatus).toHaveBeenCalled())
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+  })
+
+  it('shows a moved worker the Payroll links, disables the Tax clock-in and keeps old time readable', async () => {
+    apiMocks.getCurrentUser.mockResolvedValue({ data: { user: { id: 1, is_admin: false } } })
+    apiMocks.getTimekeepingHandoffStatus.mockResolvedValue({
+      data: {
+        enabled: true, payroll_configured: true, current_user_moved: true, moved_on: '2026-12-15', moved_workers: [],
+        routes: { clock: routes.clock, log_my_day: routes.log_my_day, work_summary: routes.work_summary, my_schedule: routes.my_schedule },
+      },
+    })
+
+    renderPage()
+
+    const note = await screen.findByRole('note', { name: 'Time moved to Payroll' })
+    expect(within(note).getByRole('link', { name: /Payroll Clock/ })).toHaveAttribute('href', routes.clock)
+    expect(within(note).getByRole('link', { name: /Log my day/ })).toHaveAttribute('href', routes.log_my_day)
+    expect(await screen.findByText('clock-card:moved')).toBeInTheDocument()
+    // Old Tax time keeps loading, and past dates stay open for entries.
+    await waitFor(() => expect(apiMocks.getTimeEntries).toHaveBeenCalled())
+    expect(screen.getByRole('button', { name: /Log Time/ })).toBeEnabled()
+  })
+
+  it('replaces Log my day with the Payroll link for a moved worker', async () => {
+    apiMocks.getCurrentUser.mockResolvedValue({ data: { user: { id: 1, is_admin: false } } })
+    apiMocks.getTimekeepingHandoffStatus.mockResolvedValue({
+      data: { enabled: true, payroll_configured: true, current_user_moved: true, moved_on: '2026-12-15', moved_workers: [], routes: { log_my_day: routes.log_my_day, work_summary: routes.work_summary } },
+    })
+
+    renderPage('/admin/time?tab=day')
+
+    const card = await screen.findByRole('note', { name: 'Log my day moved to Payroll' })
+    expect(within(card).getByRole('link', { name: /Log my day/ })).toHaveAttribute('href', routes.log_my_day)
+  })
+
+  it('lets a worker who has not moved keep every Tax time screen', async () => {
+    apiMocks.getCurrentUser.mockResolvedValue({ data: { user: { id: 1, is_admin: false } } })
+    apiMocks.getTimekeepingHandoffStatus.mockResolvedValue({
+      data: { enabled: true, payroll_configured: true, current_user_moved: false, moved_on: null, moved_workers: [], routes: { clock: routes.clock } },
+    })
+
+    renderPage()
+
+    expect(await screen.findByText('clock-card:normal')).toBeInTheDocument()
+    await waitFor(() => expect(apiMocks.getTimekeepingHandoffStatus).toHaveBeenCalled())
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+  })
+
+  it('tells an admin who moved and links the Payroll review screens', async () => {
+    apiMocks.getCurrentUser.mockResolvedValue({ data: { user: { id: 1, is_admin: true } } })
+    apiMocks.getTimekeepingHandoffStatus.mockResolvedValue({
+      data: {
+        enabled: true, payroll_configured: true, current_user_moved: false, moved_on: null,
+        any_moved_workers: true, all_active_staff_moved: false,
+        moved_workers: [{ user_id: 7, name: 'Maria Cruz', email: 'maria@example.com', moved_on: '2026-12-15' }],
+        routes,
+      },
+    })
+
+    renderPage()
+
+    const note = await screen.findByRole('note', { name: 'Workers moved to Payroll' })
+    expect(note).toHaveTextContent('Maria Cruz: Moved to Payroll on')
+    expect(within(note).getByRole('link', { name: /Time review/ })).toHaveAttribute('href', routes.time_review)
+    expect(within(note).getByRole('link', { name: /Staff hours report/ })).toHaveAttribute('href', routes.hours_report)
+  })
+
+  it('notes moved workers on a report range that includes their moved date', async () => {
+    apiMocks.getCurrentUser.mockResolvedValue({ data: { user: { id: 1, is_admin: true } } })
+    apiMocks.getHoursReport.mockResolvedValue({ data: successfulReport })
+    apiMocks.getTimekeepingHandoffStatus.mockResolvedValue({
+      data: {
+        enabled: true, payroll_configured: true, current_user_moved: false, moved_on: null,
+        any_moved_workers: true, all_active_staff_moved: false,
+        moved_workers: [{ user_id: 7, name: 'Maria Cruz', email: 'maria@example.com', moved_on: '2026-09-10' }],
+        routes,
+      },
+    })
+
+    renderPage('/admin/time?tab=reports&start_date=2026-09-01&end_date=2026-09-21')
+
+    const note = await screen.findByRole('note', { name: 'Workers moved to Payroll' })
+    await waitFor(() => expect(note).toHaveTextContent(/this range includes maria cruz/i))
+    expect(screen.getAllByRole('note', { name: 'Workers moved to Payroll' })).toHaveLength(1)
+  })
+
+  describe('scheduled future moved_on', () => {
+    const scheduled = '2999-01-05'
+    const upcomingStatus = (extra = {}) => ({
+      data: {
+        enabled: true, payroll_configured: true, current_user_moved: false, moved_on: scheduled, moved_workers: [],
+        routes: { clock: routes.clock, log_my_day: routes.log_my_day, work_summary: routes.work_summary }, ...extra,
+      },
+    })
+
+    beforeEach(() => {
+      apiMocks.getCurrentUser.mockResolvedValue({ data: { user: { id: 1, is_admin: false } } })
+      apiMocks.getWorkLineSuggestions.mockResolvedValue({ data: { recent_clients: [], descriptions_by_client: {}, work_details_required_from: null } })
+    })
+
+    it('keeps the Tax clock-in usable and shows only a heads-up before the date arrives', async () => {
+      apiMocks.getTimekeepingHandoffStatus.mockResolvedValue(upcomingStatus())
+
+      renderPage()
+
+      expect(await screen.findByRole('note', { name: 'Time moving to Payroll' })).toHaveTextContent(/moves to cornerstone payroll on/i)
+      expect(screen.getByText('clock-card:normal')).toBeInTheDocument()
+      expect(screen.queryByRole('note', { name: 'Time moved to Payroll' })).not.toBeInTheDocument()
+    })
+
+    it('keeps Log my day usable before the date arrives', async () => {
+      apiMocks.getTimekeepingHandoffStatus.mockResolvedValue(upcomingStatus())
+
+      renderPage('/admin/time?tab=day')
+
+      await screen.findByRole('note', { name: 'Time moving to Payroll' })
+      expect(screen.queryByRole('note', { name: 'Log my day moved to Payroll' })).not.toBeInTheDocument()
+      expect(await screen.findByLabelText('Work client')).toBeInTheDocument()
+    })
+
+    it('lets the worker log today but stops the date input before the moved date', async () => {
+      apiMocks.getTimekeepingHandoffStatus.mockResolvedValue(upcomingStatus())
+
+      renderPage()
+      await screen.findByRole('note', { name: 'Time moving to Payroll' })
+      fireEvent.click(screen.getByRole('button', { name: /Log Time/ }))
+
+      const dateInput = (await screen.findAllByDisplayValue(formatDateISO(new Date()))).find(el => (el as HTMLInputElement).type === 'date') as HTMLInputElement
+      expect(dateInput).toBeDefined()
+      expect(dateInput.max).toBe('2999-01-04')
+    })
+  })
+
+  describe('a moved admin logging time for someone else', () => {
+    const movedAdmin = {
+      data: {
+        enabled: true, payroll_configured: true, current_user_moved: true, moved_on: '2000-01-01',
+        any_moved_workers: true, all_active_staff_moved: false,
+        moved_workers: [{ user_id: 1, name: 'Admin Me', email: 'me@example.com', moved_on: '2000-01-01' }], routes,
+      },
+    }
+
+    beforeEach(() => {
+      apiMocks.getUsers.mockResolvedValue({ data: { users: [
+        { id: 1, email: 'me@example.com', display_name: 'Admin Me', full_name: 'Admin Me', role: 'admin', is_active: true },
+        { id: 2, email: 'kami@example.com', display_name: 'Kami', full_name: 'Kami Employee', role: 'employee', is_active: true },
+      ] } })
+      apiMocks.getWorkLineSuggestions.mockResolvedValue({ data: { recent_clients: [], descriptions_by_client: {}, work_details_required_from: null } })
+      apiMocks.getTimekeepingHandoffStatus.mockResolvedValue(movedAdmin)
+    })
+
+    it('opens the Log Time form from a post-cutover day cell with no employee picked and no date cap', async () => {
+      apiMocks.getCurrentUser.mockResolvedValue({ data: { user: { id: 1, is_admin: true } } })
+
+      renderPage('/admin/time')
+      await screen.findByText('clock-card:moved')
+      fireEvent.click(screen.getAllByRole('button', { name: '+ Add' })[0])
+
+      const owner = (await screen.findByText('Entry Owner')).parentElement!.querySelector('select') as HTMLSelectElement
+      expect(owner.value).toBe('')
+      expect(screen.queryByText(/is recorded in Cornerstone Payroll/)).not.toBeInTheDocument()
+      const dateInput = document.querySelector('input[type="date"]') as HTMLInputElement
+      expect(dateInput.max).toBe('')
+    })
+
+    it('still turns a moved non-admin away from a post-cutover day cell', async () => {
+      apiMocks.getCurrentUser.mockResolvedValue({ data: { user: { id: 1, is_admin: false } } })
+
+      renderPage('/admin/time')
+      await screen.findByText('clock-card:moved')
+      fireEvent.click(screen.getAllByRole('button', { name: '+ Add' })[0])
+
+      expect(await screen.findByText(/is recorded in Cornerstone Payroll/)).toBeInTheDocument()
+      expect(document.querySelector('input[type="date"]')).toBeNull()
+    })
+  })
+})

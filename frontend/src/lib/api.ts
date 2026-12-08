@@ -1264,9 +1264,17 @@ export interface HoursReportEmployee {
   weeks: HoursReportWeek[];
 }
 
+// Present on a report only when the range includes workers who moved their
+// live time to Payroll (rollout switched on).
+export interface TimekeepingHandoffCoverage {
+  moved_workers: Array<MovedTimekeepingWorker & { covered_until: string }>;
+  note: string;
+}
+
 export interface HoursReportResponse {
   start_date: string;
   end_date: string;
+  timekeeping_handoff?: TimekeepingHandoffCoverage;
   context_start_date: string;
   context_end_date: string;
   generated_at: string;
@@ -1782,6 +1790,53 @@ export interface PayrollNoticeDestination {
   url: string | null;
 }
 
+// Where Payroll replaces the practice time screens for workers who moved.
+// Worker routes come for everyone; the review routes only for admins.
+export interface TimekeepingHandoffRoutes {
+  clock?: string;
+  log_my_day?: string;
+  work_summary?: string;
+  my_schedule?: string;
+  time_review?: string;
+  work_details?: string;
+  hours_report?: string;
+  team_schedule?: string;
+  live_team?: string;
+}
+
+export interface MovedTimekeepingWorker {
+  user_id: number;
+  name: string;
+  email: string;
+  moved_on: string;
+  // false while moved_on is still a scheduled future date; absent means in effect.
+  in_effect?: boolean;
+}
+
+// GET /api/v1/timekeeping_handoff_status. With the rollout off, enabled is
+// false and nothing else is filled in.
+export interface TimekeepingHandoffStatus {
+  enabled: boolean;
+  payroll_configured?: boolean;
+  // True once today (Guam) is on or after moved_on. moved_on alone can be a
+  // scheduled future date, which leaves Tax clock-in and Log my day usable.
+  current_user_moved: boolean;
+  moved_on: string | null;
+  moved_workers: MovedTimekeepingWorker[];
+  any_moved_workers?: boolean;
+  all_active_staff_moved?: boolean;
+  routes: TimekeepingHandoffRoutes | null;
+}
+
+export interface TimekeepingHandoffRecord {
+  user_id: number;
+  name: string;
+  email: string;
+  moved_on: string;
+  note: string | null;
+  updated_at: string;
+}
+
 export interface PayrollChecklistBoardResponse {
   periods: Array<{
     start: string;
@@ -2183,6 +2238,19 @@ export const api = {
   // Where Notice Response sends employer payroll notices (Payroll Agency Notices)
   getPayrollNoticeDestination: () =>
     fetchApi<PayrollNoticeDestination>('/api/v1/payroll_notice_destination'),
+
+  // Moved-to-Payroll time status for the practice time screens (dark until switched on)
+  getTimekeepingHandoffStatus: () =>
+    fetchApi<TimekeepingHandoffStatus>('/api/v1/timekeeping_handoff_status'),
+
+  setTimekeepingHandoff: (userId: number, movedOn: string, note?: string) =>
+    fetchApi<{ timekeeping_handoff: TimekeepingHandoffRecord }>('/api/v1/admin/timekeeping_handoffs', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: userId, moved_on: movedOn, ...(note !== undefined ? { note } : {}) }),
+    }),
+
+  clearTimekeepingHandoff: (userId: number) =>
+    fetchApi<null>(`/api/v1/admin/timekeeping_handoffs/${userId}`, { method: 'DELETE' }),
 
   // Payroll Checklist Board (facade API)
   getPayrollChecklistBoard: (params?: { start?: string; end?: string }) => {

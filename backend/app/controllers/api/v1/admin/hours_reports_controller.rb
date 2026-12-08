@@ -26,7 +26,12 @@ module Api
         before_action :require_admin!
 
         def show
-          render json: ::Payroll::HoursReportBuilder.new(report_params).call
+          report = ::Payroll::HoursReportBuilder.new(report_params).call
+          # Screen-only note when the range includes moved workers; saved
+          # exports and PDFs are built from the report without it.
+          coverage = PayrollTimeHandoff.coverage_for_range(Date.iso8601(report[:end_date]), user_id: params[:user_id])
+          report = report.merge(timekeeping_handoff: coverage) if coverage
+          render json: report
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
