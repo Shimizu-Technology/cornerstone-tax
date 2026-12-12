@@ -59,6 +59,7 @@ class TaxRequestAuthenticator
       not_found_status: :unauthorized,
       not_found_message: "Unable to authenticate user"
     )
+      requested_email_binding = allow_email_binding
       if TaxWriteFence.active?
         allow_email_binding = false
         allow_auto_create = false
@@ -82,6 +83,7 @@ class TaxRequestAuthenticator
           token: token,
           allow_clerk_email_fallback: allow_clerk_email_fallback,
           allow_email_binding: allow_email_binding,
+          requested_email_binding: requested_email_binding,
           allow_auto_create: allow_auto_create,
           allow_profile_sync: allow_profile_sync,
           sync_email: sync_email,
@@ -411,6 +413,7 @@ class TaxRequestAuthenticator
       token:,
       allow_clerk_email_fallback:,
       allow_email_binding:,
+      requested_email_binding:,
       allow_auto_create:,
       allow_profile_sync:,
       sync_email:,
@@ -478,6 +481,18 @@ class TaxRequestAuthenticator
           role: "admin"
         )
         return legacy_success(new_user) if new_user.persisted?
+      end
+
+      if TaxWriteFence.active? && requested_email_binding && email.present?
+        pending_candidate = User.find_by("LOWER(email) = ?", email.downcase)
+        if pending_candidate
+          denial = fence_or_termination_failure(pending_candidate)
+          return denial if denial
+
+          if eligible_for_legacy_email_binding?(pending_candidate)
+            return failure(:service_unavailable, "tax_write_fence_active", TaxWriteFence::MESSAGE)
+          end
+        end
       end
 
       failure(not_found_status, "user_not_invited", not_found_message)

@@ -14,6 +14,8 @@
 #   and forward-fix burn-in.
 # - Any unrecognized non-blank value fails closed as "locked".
 module TaxWriteFence
+  class BlockedError < StandardError; end
+
   ENV_KEY = "TAX_WRITE_FENCE_STAGE"
   MESSAGE = "Cornerstone Tax is in read-only migration mode and is temporarily not accepting changes."
 
@@ -22,6 +24,15 @@ module TaxWriteFence
     [ "api/v1/intake_documents", "create" ],
     [ "api/v1/documents", "create" ],
     [ "api/v1/portal/documents", "create" ]
+  ].freeze
+
+  # GET/HEAD endpoints that persist ReportExport snapshot rows and must be fenced.
+  MUTATING_READ_ROUTES = [
+    [ "api/v1/payroll/time_summaries", "show" ],
+    [ "api/v1/admin/hours_reports", "pdf" ],
+    [ "api/v1/admin/hours_reports", "timesheet_pdf" ],
+    [ "api/v1/admin/hours_reports", "detailed_csv" ],
+    [ "api/v1/admin/hours_reports", "summary_csv" ]
   ].freeze
 
   module_function
@@ -53,9 +64,16 @@ module TaxWriteFence
   end
 
   def request_blocked?(request:, controller_path:, action_name:)
-    return false unless active?
-    return false if request.get? || request.head? || request.options?
-    return false if drain? && request.post? && UPLOAD_CONFIRMATION_ROUTES.include?([ controller_path.to_s, action_name.to_s ])
+    current_stage = stage
+    return false if current_stage == :off
+    return false if request.options?
+
+    route = [ controller_path.to_s, action_name.to_s ]
+    if request.get? || request.head?
+      return MUTATING_READ_ROUTES.include?(route)
+    end
+
+    return false if current_stage == :drain && request.post? && UPLOAD_CONFIRMATION_ROUTES.include?(route)
 
     true
   end

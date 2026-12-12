@@ -22,6 +22,8 @@ class ReportExport < ApplicationRecord
   scope :protecting_entries, -> { active.where(protects_entries: true) }
 
   def self.capture!(export_type:, report:, generated_by: nil, protects_entries: false, deduplicate: false)
+    raise TaxWriteFence::BlockedError, TaxWriteFence::MESSAGE if TaxWriteFence.active?
+
     employee_ids = Array(report[:employees]).filter_map { |employee| employee[:id] || employee[:source_user_id] }.map(&:to_i).uniq.sort
     entries = snapshot_entries(report, employee_ids: employee_ids)
     entry_ids = entries.map { |entry| entry.fetch("id").to_i }.uniq.sort

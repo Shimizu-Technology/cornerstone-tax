@@ -436,6 +436,11 @@ class TimeClockService
     end
 
     def flag_stale_entries(threshold_hours: 12)
+      if TaxWriteFence.jobs_blocked?
+        Rails.logger.info("[TaxWriteFence] Skipping TimeClockService.flag_stale_entries (stage=#{TaxWriteFence.stage})")
+        return 0
+      end
+
       cutoff = threshold_hours.hours.ago
       # An open entry that already has an end time isn't closed here: that
       # would replace its real end time with now. Admins mark it completed.
