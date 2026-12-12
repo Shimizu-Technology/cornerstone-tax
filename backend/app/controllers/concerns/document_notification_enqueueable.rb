@@ -6,6 +6,11 @@ module DocumentNotificationEnqueueable
   private
 
   def enqueue_document_upload_notification(document, tax_return)
+    if TaxWriteFence.jobs_blocked?
+      Rails.logger.info("[TaxWriteFence] tax_write_fence_job_skipped job=DocumentUploadNotificationJob stage=#{TaxWriteFence.stage}")
+      return
+    end
+
     DocumentUploadNotificationJob.perform_later(document.id, tax_return.id)
   rescue *document_notification_enqueue_errors => e
     Rails.logger.error(

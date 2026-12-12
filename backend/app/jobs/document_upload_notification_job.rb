@@ -6,6 +6,11 @@ class DocumentUploadNotificationJob < ApplicationJob
   queue_as :default
 
   def perform(document_id, tax_return_id)
+    if TaxWriteFence.jobs_blocked?
+      Rails.logger.info("[TaxWriteFence] tax_write_fence_job_skipped job=#{self.class.name} stage=#{TaxWriteFence.stage}")
+      return
+    end
+
     document = Document.find_by(id: document_id)
     return unless document
 

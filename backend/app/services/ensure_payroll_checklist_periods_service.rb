@@ -8,6 +8,11 @@ class EnsurePayrollChecklistPeriodsService
   end
 
   def call
+    if TaxWriteFence.jobs_blocked?
+      Rails.logger.info("[TaxWriteFence] tax_write_fence_service_skipped service=#{self.class.name} stage=#{TaxWriteFence.stage}")
+      return
+    end
+
     @assignments.find_each do |assignment|
       next if assignment.operation_template.blank? || !assignment.operation_template.is_active?
       next if assignment.operation_template.payroll? && ClientPayrollChecklistRetirement.exists?(client_id: assignment.client_id)

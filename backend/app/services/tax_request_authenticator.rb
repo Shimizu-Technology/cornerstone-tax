@@ -59,6 +59,14 @@ class TaxRequestAuthenticator
       not_found_status: :unauthorized,
       not_found_message: "Unable to authenticate user"
     )
+      requested_email_binding = allow_email_binding
+      if TaxWriteFence.active?
+        allow_email_binding = false
+        allow_auto_create = false
+        allow_profile_sync = false
+        sync_email = false
+      end
+
       token = extract_bearer_token(request.headers["Authorization"])
       if token.blank?
         return failure(:unauthorized, "missing_authorization", "Missing authorization header")
@@ -75,6 +83,7 @@ class TaxRequestAuthenticator
           token: token,
           allow_clerk_email_fallback: allow_clerk_email_fallback,
           allow_email_binding: allow_email_binding,
+          requested_email_binding: requested_email_binding,
           allow_auto_create: allow_auto_create,
           allow_profile_sync: allow_profile_sync,
           sync_email: sync_email,
@@ -249,6 +258,7 @@ class TaxRequestAuthenticator
     end
 
     def sync_verified_payroll_grant_id(user, verification)
+      return user if TaxWriteFence.active?
       return user if verification.grant_id.blank? || user.payroll_grant_id == verification.grant_id
 
       user.with_lock("FOR UPDATE") do
@@ -290,6 +300,10 @@ class TaxRequestAuthenticator
     end
 
     def bind_first_time_payroll_staff(verification)
+      if TaxWriteFence.active?
+        return failure(:service_unavailable, "tax_write_fence_active", TaxWriteFence::MESSAGE)
+      end
+
       if verification.tax_user_id.blank? || verification.payroll_user_id.blank?
         return failure(:forbidden, "tax_staff_link_missing", "Your Payroll account is not linked to a Cornerstone Tax staff account.")
       end
@@ -399,6 +413,7 @@ class TaxRequestAuthenticator
       token:,
       allow_clerk_email_fallback:,
       allow_email_binding:,
+      requested_email_binding:,
       allow_auto_create:,
       allow_profile_sync:,
       sync_email:,
@@ -466,6 +481,18 @@ class TaxRequestAuthenticator
           role: "admin"
         )
         return legacy_success(new_user) if new_user.persisted?
+      end
+
+      if TaxWriteFence.active? && requested_email_binding && email.present?
+        pending_candidate = User.find_by("LOWER(email) = ?", email.downcase)
+        if pending_candidate
+          denial = fence_or_termination_failure(pending_candidate)
+          return denial if denial
+
+          if eligible_for_legacy_email_binding?(pending_candidate)
+            return failure(:service_unavailable, "tax_write_fence_active", TaxWriteFence::MESSAGE)
+          end
+        end
       end
 
       failure(not_found_status, "user_not_invited", not_found_message)

@@ -6,6 +6,11 @@ class StatusNotificationJob < ApplicationJob
   queue_as :default
 
   def perform(tax_return_id, workflow_stage_id)
+    if TaxWriteFence.jobs_blocked?
+      Rails.logger.info("[TaxWriteFence] tax_write_fence_job_skipped job=#{self.class.name} stage=#{TaxWriteFence.stage}")
+      return
+    end
+
     tax_return = TaxReturn.find_by(id: tax_return_id)
     return unless tax_return
 
