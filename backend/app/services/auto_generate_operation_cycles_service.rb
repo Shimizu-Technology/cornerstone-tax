@@ -12,6 +12,11 @@ class AutoGenerateOperationCyclesService
   end
 
   def call
+    if TaxWriteFence.jobs_blocked?
+      Rails.logger.info("[TaxWriteFence] tax_write_fence_service_skipped service=#{self.class.name} stage=#{TaxWriteFence.stage}")
+      return Result.new(generated_count: 0, skipped_count: 0, errors: [])
+    end
+
     eligible_assignments.find_each do |assignment|
       period_start, period_end = period_for(assignment)
       unless period_start && period_end

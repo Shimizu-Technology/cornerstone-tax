@@ -59,6 +59,13 @@ class TaxRequestAuthenticator
       not_found_status: :unauthorized,
       not_found_message: "Unable to authenticate user"
     )
+      if TaxWriteFence.active?
+        allow_email_binding = false
+        allow_auto_create = false
+        allow_profile_sync = false
+        sync_email = false
+      end
+
       token = extract_bearer_token(request.headers["Authorization"])
       if token.blank?
         return failure(:unauthorized, "missing_authorization", "Missing authorization header")
@@ -249,6 +256,7 @@ class TaxRequestAuthenticator
     end
 
     def sync_verified_payroll_grant_id(user, verification)
+      return user if TaxWriteFence.active?
       return user if verification.grant_id.blank? || user.payroll_grant_id == verification.grant_id
 
       user.with_lock("FOR UPDATE") do
@@ -290,6 +298,10 @@ class TaxRequestAuthenticator
     end
 
     def bind_first_time_payroll_staff(verification)
+      if TaxWriteFence.active?
+        return failure(:service_unavailable, "tax_write_fence_active", TaxWriteFence::MESSAGE)
+      end
+
       if verification.tax_user_id.blank? || verification.payroll_user_id.blank?
         return failure(:forbidden, "tax_staff_link_missing", "Your Payroll account is not linked to a Cornerstone Tax staff account.")
       end
