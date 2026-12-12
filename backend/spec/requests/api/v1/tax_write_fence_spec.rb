@@ -98,14 +98,71 @@ RSpec.describe "Two-step legacy write-fence (TAX_WRITE_FENCE_STAGE)", type: :req
     }
   end
 
-  context "when TAX_WRITE_FENCE_STAGE is off" do
-    before { ENV[TaxWriteFence::ENV_KEY] = "off" }
+  shared_examples "fully locked write fence" do |env_value|
+    before { ENV[TaxWriteFence::ENV_KEY] = env_value }
 
-    it "allows presign and normal writes" do
+    it "blocks all three upload confirmations and other mutations while keeping read-only GET routes open" do
+      expect {
+        post "/api/v1/intake_documents",
+             params: confirm_payload("intake_locked.pdf").merge(upload_token: upload_token)
+        expect_fenced("locked")
+
+        post "/api/v1/tax_returns/#{tax_return.id}/documents",
+             params: confirm_payload("staff_locked.pdf"),
+             headers: staff_headers
+        expect_fenced("locked")
+
+        post "/api/v1/portal/tax_returns/#{tax_return.id}/documents",
+             params: confirm_payload("portal_locked.pdf"),
+             headers: portal_headers
+        expect_fenced("locked")
+
+        post "/api/v1/clients",
+             params: { client: { first_name: "Blocked", last_name: "Client", email: "blocked@example.test" } },
+             headers: staff_headers
+        expect_fenced("locked")
+      }.not_to change(Document, :count)
+
+      get "/api/v1/clients", headers: staff_headers
+      expect(response).to have_http_status(:ok)
+
+      get "/api/v1/auth/me", headers: staff_headers
+      expect(response).to have_http_status(:ok)
+      expect(staff_user.reload.email).to eq("fence.staff@example.test")
+    end
+  end
+
+  context "when TAX_WRITE_FENCE_STAGE is off and after rollback from locked to off" do
+    it "allows presign and persisted writes, blocks while locked, and resumes after rollback to off" do
+      ENV[TaxWriteFence::ENV_KEY] = "off"
+
       post "/api/v1/tax_returns/#{tax_return.id}/documents/presign",
            params: { filename: "w2.pdf", content_type: "application/pdf", file_size: 1024 },
            headers: staff_headers
       expect(response).to have_http_status(:ok)
+
+      expect {
+        post "/api/v1/clients",
+             params: { client: { first_name: "Before", last_name: "Fence", email: "before.fence@example.test" } },
+             headers: staff_headers
+      }.to change(Client, :count).by(1)
+      expect(response).to have_http_status(:created)
+
+      ENV[TaxWriteFence::ENV_KEY] = "locked"
+      expect {
+        post "/api/v1/clients",
+             params: { client: { first_name: "During", last_name: "Fence", email: "during.fence@example.test" } },
+             headers: staff_headers
+      }.not_to change(Client, :count)
+      expect_fenced("locked")
+
+      ENV[TaxWriteFence::ENV_KEY] = "off"
+      expect {
+        post "/api/v1/clients",
+             params: { client: { first_name: "After", last_name: "Rollback", email: "after.rollback@example.test" } },
+             headers: staff_headers
+      }.to change(Client, :count).by(1)
+      expect(response).to have_http_status(:created)
     end
   end
 
@@ -161,52 +218,137 @@ RSpec.describe "Two-step legacy write-fence (TAX_WRITE_FENCE_STAGE)", type: :req
     it "allows all three in-flight upload confirmation endpoints without enqueueing notifications" do
       expect(DocumentUploadNotificationJob).not_to receive(:perform_later)
 
-      post "/api/v1/intake_documents",
-           params: confirm_payload("intake_drain.pdf").merge(upload_token: upload_token)
-      expect(response).to have_http_status(:created)
+      expect {
+        post "/api/v1/intake_documents",
+             params: confirm_payload("intake_drain.pdf").merge(upload_token: upload_token)
+        expect(response).to have_http_status(:created)
 
-      post "/api/v1/tax_returns/#{tax_return.id}/documents",
-           params: confirm_payload("staff_drain.pdf"),
-           headers: staff_headers
-      expect(response).to have_http_status(:created)
+        post "/api/v1/tax_returns/#{tax_return.id}/documents",
+             params: confirm_payload("staff_drain.pdf"),
+             headers: staff_headers
+        expect(response).to have_http_status(:created)
 
-      post "/api/v1/portal/tax_returns/#{tax_return.id}/documents",
-           params: confirm_payload("portal_drain.pdf"),
-           headers: portal_headers
-      expect(response).to have_http_status(:created)
+        post "/api/v1/portal/tax_returns/#{tax_return.id}/documents",
+             params: confirm_payload("portal_drain.pdf"),
+             headers: portal_headers
+        expect(response).to have_http_status(:created)
+      }.to change(Document, :count).by(3)
     end
   end
 
   context "when TAX_WRITE_FENCE_STAGE is locked (Step B)" do
-    before { ENV[TaxWriteFence::ENV_KEY] = "locked" }
-
-    it "blocks all three upload confirmations while keeping read-only GET routes open" do
-      post "/api/v1/intake_documents",
-           params: confirm_payload("intake_locked.pdf").merge(upload_token: upload_token)
-      expect_fenced("locked")
-
-      post "/api/v1/tax_returns/#{tax_return.id}/documents",
-           params: confirm_payload("staff_locked.pdf"),
-           headers: staff_headers
-      expect_fenced("locked")
-
-      post "/api/v1/portal/tax_returns/#{tax_return.id}/documents",
-           params: confirm_payload("portal_locked.pdf"),
-           headers: portal_headers
-      expect_fenced("locked")
-
-      get "/api/v1/clients", headers: staff_headers
-      expect(response).to have_http_status(:ok)
-    end
+    include_examples "fully locked write fence", "locked"
   end
 
   context "when TAX_WRITE_FENCE_STAGE is an invalid value" do
-    before { ENV[TaxWriteFence::ENV_KEY] = "invalid_stage" }
+    include_examples "fully locked write fence", "invalid_stage"
+  end
 
-    it "fails closed as locked" do
-      post "/api/v1/intake_documents",
-           params: confirm_payload("intake_invalid.pdf").merge(upload_token: upload_token)
-      expect_fenced("locked")
+  context "shared Payroll staff authentication while fenced" do
+    let(:tax_issuer) { "https://tax.clerk.accounts.dev" }
+    let(:payroll_issuer) { "https://payroll.clerk.accounts.dev" }
+    let(:allowed_origin) { "https://tax.cornerstone.example.com" }
+
+    around do |example|
+      env_keys = %w[
+        CLERK_ISSUER
+        PAYROLL_CLERK_ISSUER
+        PAYROLL_SHARED_STAFF_LOGIN_ENABLED
+        PAYROLL_STAFF_ALLOWED_ORIGINS
+        PAYROLL_API_BASE_URL
+        TAX_STAFF_AUTH_SHARED_SECRET
+      ]
+      original = env_keys.index_with { |k| ENV[k] }
+
+      ENV["CLERK_ISSUER"] = tax_issuer
+      ENV["PAYROLL_CLERK_ISSUER"] = payroll_issuer
+      ENV["PAYROLL_SHARED_STAFF_LOGIN_ENABLED"] = "true"
+      ENV["PAYROLL_STAFF_ALLOWED_ORIGINS"] = allowed_origin
+      ENV["PAYROLL_API_BASE_URL"] = "https://payroll-api.example.com"
+      ENV["TAX_STAFF_AUTH_SHARED_SECRET"] = "s" * 40
+      ENV[TaxWriteFence::ENV_KEY] = "locked"
+
+      example.run
+    ensure
+      original.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
+    end
+
+    def payroll_jwt(sub)
+      JWT.encode({ iss: payroll_issuer, sub: sub, exp: 10.minutes.from_now.to_i }, nil, "none")
+    end
+
+    it "allows already-linked shared staff GET without syncing payroll_grant_id" do
+      linked_staff = User.create!(
+        clerk_id: "payroll_only_fence_linked_1",
+        email: "linked.fence@example.test",
+        first_name: "Linked",
+        last_name: "Staff",
+        role: "admin",
+        employment_status: "active",
+        payroll_clerk_id: "clerk_payroll_linked_1",
+        payroll_issuer: payroll_issuer,
+        payroll_user_id: 501,
+        payroll_grant_id: 9001
+      )
+
+      allow(PayrollStaffAuthClient).to receive(:verify).and_return(
+        PayrollStaffAuthClient::Result.new(
+          authorized: true,
+          status: :ok,
+          issuer: payroll_issuer,
+          clerk_id: linked_staff.payroll_clerk_id,
+          payroll_user_id: linked_staff.payroll_user_id,
+          grant_id: 9002,
+          tax_role: "admin",
+          tax_user_id: linked_staff.id,
+          mfa_verified: true
+        )
+      )
+
+      get "/api/v1/auth/me", headers: {
+        "Authorization" => "Bearer #{payroll_jwt(linked_staff.payroll_clerk_id)}",
+        "Origin" => allowed_origin
+      }
+
+      expect(response).to have_http_status(:ok)
+      expect(linked_staff.reload.payroll_grant_id).to eq(9001)
+    end
+
+    it "blocks first-time shared staff identity binding with 503 and writes no user or audit rows" do
+      unbound_staff = User.create!(
+        clerk_id: "payroll_only_fence_unbound_1",
+        email: "unbound.fence@example.test",
+        first_name: "Unbound",
+        last_name: "Staff",
+        role: "admin",
+        employment_status: "active"
+      )
+
+      allow(PayrollStaffAuthClient).to receive(:verify).and_return(
+        PayrollStaffAuthClient::Result.new(
+          authorized: true,
+          status: :ok,
+          issuer: payroll_issuer,
+          clerk_id: "clerk_payroll_unbound_1",
+          payroll_user_id: 502,
+          grant_id: 9003,
+          tax_role: "admin",
+          tax_user_id: unbound_staff.id,
+          mfa_verified: true
+        )
+      )
+
+      expect {
+        get "/api/v1/auth/me", headers: {
+          "Authorization" => "Bearer #{payroll_jwt('clerk_payroll_unbound_1')}",
+          "Origin" => allowed_origin
+        }
+      }.not_to change(AuditLog, :count)
+
+      expect(response).to have_http_status(:service_unavailable)
+      body = JSON.parse(response.body)
+      expect(body["code"]).to eq("tax_write_fence_active")
+      expect(unbound_staff.reload.payroll_clerk_id).to be_nil
     end
   end
 end
